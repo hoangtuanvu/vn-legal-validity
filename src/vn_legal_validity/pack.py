@@ -22,6 +22,7 @@ from typing import Any
 import polars as pl
 
 from vn_legal_validity.dates import dmy_to_iso
+from vn_legal_validity.issuers import is_local_issuer, is_local_number, is_local_scope, same_body
 from vn_legal_validity.vendor import vnlegal_text as V
 
 FORMAT_VERSION = 1                  # the format this build writes for packs without an adopter's metadata
@@ -248,6 +249,116 @@ def crosswalk(vdocs: pl.DataFrame, meta: pl.DataFrame) -> tuple[pl.DataFrame, di
     return pairs.rename({"lid": "doc_id", "rid": "id"}), stats
 
 
+_ISSUER_EXAMPLES = 10
+
+
+def _one_to_one(c: pl.DataFrame) -> pl.DataFrame:
+    """The pairs of ``c`` (lid, rid) whose document and row each appear once among ``c``'s pairs."""
+    one_l = c.group_by("lid").agg(pl.len().alias("n")).filter(pl.col("n") == 1).select("lid")
+    one_r = c.group_by("rid").agg(pl.len().alias("n")).filter(pl.col("n") == 1).select("rid")
+    return c.join(one_l, on="lid").join(one_r, on="rid").select("lid", "rid")
+
+
+def _with_issuer_verdicts(c: pl.DataFrame) -> pl.DataFrame:
+    """``c`` (a document's ``issuer``, a row's ``issuer_m``) with ``same``: whether the two name the same body, null
+    when either names none (:func:`vn_legal_validity.issuers.same_body`)."""
+    same = [same_body(a, b) for a, b in c.select("issuer", "issuer_m").iter_rows()]
+    return c.with_columns(pl.Series("same", same, dtype=pl.Boolean))
+
+
+def _issuer_example(r: dict[str, Any]) -> dict[str, Any]:
+    return {"number_key": r["key"], "pack_issuer": r["issuer"], "metadata_issuer": r["issuer_m"]}
+
+
+def _match_local(left: pl.DataFrame, right: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """:func:`_match` for local documents, whose numbers several provinces share (25/2024/QĐ-UBND exists for many
+    of them), with the issuer (``left``: lid, key, issued, issuer; ``right``: rid, key, issued, issuer):
+
+    1. the same number key and issue date, unless the two issuers name two bodies; one to one among those pairs;
+    2. then the same number key and issue year (or a date missing), with an issuer on both sides naming the same
+       body; one to one among those pairs.
+
+    A row from province A therefore joins A's document even when the pack also holds B's with that number, and never
+    B's alone. Rows left apart because the issuers differ, or because an issuer was missing where it would decide,
+    are counted with examples."""
+    lft = left.filter(pl.col("key").is_not_null())
+    rgt = right.filter(pl.col("key").is_not_null())
+    c1 = _with_issuer_verdicts(lft.filter(pl.col("issued").is_not_null())
+                               .join(rgt.filter(pl.col("issued").is_not_null()), on=["key", "issued"], suffix="_m"))
+    by_date = _one_to_one(c1.filter(pl.col("same").is_null() | pl.col("same")))
+    rest_l = lft.join(by_date, on="lid", how="anti")
+    rest_r = rgt.join(by_date, on="rid", how="anti")
+    c2 = rest_l.join(rest_r, on="key", suffix="_m")
+    same_year = (pl.col("issued").is_null() | pl.col("issued_m").is_null()
+                 | (pl.col("issued").str.slice(0, 4) == pl.col("issued_m").str.slice(0, 4)))
+    years_apart = c2.filter(~same_year)
+    c2 = _with_issuer_verdicts(c2.filter(same_year))
+    by_key = _one_to_one(c2.filter(pl.col("same").fill_null(False)))
+    pairs = pl.concat([by_date, by_key])
+    joined = set(pairs["rid"].to_list())
+    candidates = pl.concat([c1.select("rid", "key", "issuer", "issuer_m", "same"),
+                            c2.select("rid", "key", "issuer", "issuer_m", "same")])
+    apart = candidates.filter(~pl.col("rid").is_in(list(joined)))
+    no_issuer = apart.filter(pl.col("same").is_null())
+    differs = apart.filter(pl.col("same").not_() & ~pl.col("rid").is_in(no_issuer["rid"].unique().to_list()))
+    years_apart = _with_issuer_verdicts(years_apart).filter(pl.col("same").fill_null(True))
+    year_examples = [{"number_key": k, "pack_year": a[:4], "metadata_year": b[:4]}
+                     for k, a, b in years_apart.sort("key").select("key", "issued", "issued_m").head(20).iter_rows()]
+    return pairs, {
+        "by_number_and_date": by_date.height, "by_unique_number": by_key.height, "total": pairs.height,
+        "rejected_year_mismatch": years_apart.height, "rejected_examples": year_examples,
+        "issuer_mismatch_pairs": c1.filter(pl.col("same").not_()).height + c2.filter(pl.col("same").not_()).height,
+        "kept_apart_issuer_differs": differs["rid"].n_unique(),
+        "kept_apart_no_issuer": no_issuer["rid"].n_unique(),
+        "issuer_differs_examples": [_issuer_example(r) for r in
+                                    differs.unique("rid", keep="first").sort("key").head(_ISSUER_EXAMPLES).iter_rows(named=True)],
+        "no_issuer_examples": [_issuer_example(r) for r in
+                               no_issuer.unique("rid", keep="first").sort("key").head(_ISSUER_EXAMPLES).iter_rows(named=True)],
+    }
+
+
+def _local_keys(left: pl.DataFrame, right: pl.DataFrame) -> set[str]:
+    """The number keys of the metadata that name local documents: the number's type says so (…/QĐ-UBND, …/NQ-HĐND),
+    or a pack document with that key is local (its scope or its issuer), or a row with it names a local issuer."""
+    keys = set(right["key"].drop_nulls().to_list())
+    local = {k for k in keys if is_local_number(k)}
+    for k, issuer, scope in left.filter(pl.col("key").is_in(list(keys - local))).select("key", "issuer", "scope").iter_rows():
+        if is_local_scope(scope) or is_local_issuer(issuer):
+            local.add(k)
+    for k, issuer in right.filter(pl.col("key").is_in(list(keys - local))).select("key", "issuer").iter_rows():
+        if is_local_issuer(issuer):
+            local.add(k)
+    return local
+
+
+def _match_metadata(docs_df: pl.DataFrame, mdf: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, Any]]:
+    """An adopter's metadata rows paired with a pack's documents (rid = the row number, lid = the doc id): central
+    numbers by :func:`_match`, exactly as the ViLeOn ↔ vbpl crosswalk does (their type names the body: TT-BTC,
+    NĐ-CP); local numbers by :func:`_match_local`, which also weighs the issuer. Both rules work key by key, so the
+    split changes nothing for central numbers."""
+    left = docs_df.select(pl.col("doc_id").alias("lid"), pl.coalesce("number_key", "vbpl_key").alias("key"),
+                          pl.coalesce("vileon_issue_date", "vbpl_issue_date").alias("issued"), "issuer", "scope")
+    right = mdf.select(pl.col("meta_row").cast(pl.Utf8).alias("rid"), pl.col("meta_key").alias("key"),
+                       pl.col("meta_issue_date").alias("issued"), pl.col("meta_issuer").alias("issuer"))
+    local = list(_local_keys(left, right))
+    is_local = pl.col("key").is_in(local)
+    central_pairs, cw = _match(left.filter(~is_local).select("lid", "key", "issued"),
+                               right.filter(~is_local).select("rid", "key", "issued"), ("pack", "metadata"))
+    local_pairs, lw = _match_local(left.filter(is_local).select("lid", "key", "issued", "issuer"),
+                                   right.filter(is_local).select("rid", "key", "issued", "issuer"))
+    stats = {
+        "by_number_and_date": cw["by_number_and_date"] + lw["by_number_and_date"],
+        "by_unique_number": cw["by_unique_number"] + lw["by_unique_number"],
+        "total": cw["total"] + lw["total"],
+        "rejected_year_mismatch": cw["rejected_year_mismatch"] + lw["rejected_year_mismatch"],
+        "rejected_examples": (cw["rejected_examples"] + lw["rejected_examples"])[:20],
+        "local_rows": right.filter(is_local).height,
+        **{k: lw[k] for k in ("issuer_mismatch_pairs", "kept_apart_issuer_differs", "kept_apart_no_issuer",
+                              "issuer_differs_examples", "no_issuer_examples")},
+    }
+    return pl.concat([central_pairs, local_pairs]), stats
+
+
 def _meta_date(value) -> str | None:
     """A metadata date in any form :func:`as_date` reads; empty means none (never "today")."""
     from vn_legal_validity.dates import as_date
@@ -328,17 +439,13 @@ def read_metadata(path: Path, default_as_of: str | None = None) -> tuple[pl.Data
 
 def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataFrame,
                    stats: dict[str, Any]) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """The metadata rows joined to the pack's documents one to one (:func:`_match` on number key + issue date), the
-    rest added as metadata-only documents ``meta:<id>``, and each row's successor numbers as ``replaced`` events
-    (only a number that names exactly one document, and only for a pair no source links yet)."""
+    """The metadata rows joined to the pack's documents one to one (:func:`_match_metadata`: number key + issue date,
+    and for local documents the issuer too), the rest added as metadata-only documents ``meta:<id>``, and each row's
+    successor numbers as ``replaced`` events (only a number that names exactly one document, and only for a pair no
+    source links yet)."""
     from collections import defaultdict
 
-    pairs, cw = _match(
-        docs_df.select(pl.col("doc_id").alias("lid"), pl.coalesce("number_key", "vbpl_key").alias("key"),
-                       pl.coalesce("vileon_issue_date", "vbpl_issue_date").alias("issued")),
-        mdf.select(pl.col("meta_row").cast(pl.Utf8).alias("rid"), pl.col("meta_key").alias("key"),
-                   pl.col("meta_issue_date").alias("issued")),
-        ("pack", "metadata"))
+    pairs, cw = _match_metadata(docs_df, mdf)
     row_doc = dict(zip(pairs["rid"].to_list(), pairs["lid"].to_list(), strict=True))
     used_ids: set[str] = set(docs_df["doc_id"].to_list())
     meta_cols = ["meta_id", "meta_issue_date", "meta_effective_date", "meta_end_date", "meta_status", "meta_as_of"]
@@ -393,6 +500,8 @@ def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataF
     if new:
         events_df = pl.concat([events_df, pl.DataFrame(new, schema={c: pl.Utf8 for c in EVENT_COLUMNS})])
     stats.update({"crosswalk": cw, "matched": len(joined), "metadata_only_documents": len(only),
+                  "kept_apart_issuer_differs": cw["kept_apart_issuer_differs"],
+                  "kept_apart_no_issuer": cw["kept_apart_no_issuer"],
                   "successor_events": len(new), "successor_numbers_unresolved": unresolved,
                   "successor_numbers_ambiguous": ambiguous, "successor_numbers_already_linked": already})
     return docs_df, events_df
@@ -405,8 +514,10 @@ def _apply_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, metadata: Pa
     mdf, meta_stats = read_metadata(metadata, metadata_as_of)
     docs_df, events_df = _with_metadata(docs_df, events_df, mdf, meta_stats)
     meta_stats["as_of"] = mdf["meta_as_of"].max() if mdf.height else metadata_as_of
+    apart = meta_stats["kept_apart_issuer_differs"] + meta_stats["kept_apart_no_issuer"]
     log(f"metadata: {meta_stats['rows_used']:,} rows, {meta_stats['matched']:,} matched, "
-        f"{meta_stats['metadata_only_documents']:,} new documents, {meta_stats['successor_events']:,} events")
+        f"{meta_stats['metadata_only_documents']:,} new documents, {meta_stats['successor_events']:,} events"
+        + (f" ({apart:,} kept apart by the issuer)" if apart else ""))
     return docs_df, events_df, meta_stats
 
 

@@ -35,7 +35,8 @@ CSV (UTF-8 with a header row), Parquet, or JSON Lines; one row per document.
 | `issue_date` | recommended | issue date: it disambiguates numbers that several documents share |
 | `effective_date`, `end_date` | if known | `end_date` for `ended` (without it, the end counts from `as_of`) |
 | `successor_numbers` | if known | numbers of the documents that replace it (a list, or one string separated by `;`) |
-| `issuer`, `doc_type`, `title` | optional | for documents the pack does not know yet, and for issuer-aware lookups |
+| `issuer` | yes for local documents | the body that issued it: a province's or a council's numbers (…/QĐ-UBND, …/NQ-HĐND) repeat across provinces, so these rows join by issuer (below); also used for documents the pack does not know yet and for issuer-aware lookups |
+| `doc_type`, `title` | optional | for documents the pack does not know yet |
 | `id` | optional | the adopter's own id, kept as provenance (never read as a pack id) |
 
 Dates: `YYYY-MM-DD` or `D/M/YYYY`. vbpl.vn's statuses map as: Còn hiệu lực → `in_force`; Hết hiệu lực toàn bộ, Không
@@ -47,9 +48,32 @@ build with the row numbers, so a broken export never reaches a pack.
 
 ## How rows join the pack
 
-One to one, never fuzzy (the same rule as ViLeOn ↔ vbpl): number + issue date first; else a number that only one
-pack document and only one row carry, when their issue years agree (or a date is missing). A row that joins no
-document becomes a metadata-only document `meta:<id>`, which the layer can resolve and date like any other.
+One to one, never fuzzy. A row that joins no document becomes a metadata-only document `meta:<id>`, which the layer
+can resolve and date like any other.
+
+- **Central numbers** (…/NĐ-CP, …/TT-BTC, …/QH15: the number's type names the body): the rule of ViLeOn ↔ vbpl.
+  Number + issue date first; else a number that only one pack document and only one row carry, when their issue years
+  agree (or a date is missing).
+- **Local numbers** (a province's or a council's: …/QĐ-UBND, …/NQ-HĐND, …/CT-UBND; also any number a local pack
+  document or a local issuer carries). The same number exists in many provinces (25/2024/QĐ-UBND for dozens of them),
+  so the issuer decides:
+  1. Number + issue date, unless the row's and the document's issuers name two different bodies; one to one among
+     those pairs. Without an issuer, the exact date alone still joins when it names one document.
+  2. Else number + issue year (or a date missing), with an issuer on **both** sides naming the same body; one to one
+     among those pairs. A row from province A joins A's document even when the pack also holds B's with that number,
+     and never B's alone.
+
+  Two issuers name the same body when, set aside "tỉnh" / "thành phố" right after UBND or HĐND (or at the start), one
+  is a whole-word phrase of the other, without diacritics or punctuation, with "Ủy ban nhân dân" = "UBND" and "Hội
+  đồng nhân dân" = "HĐND", and a few common spellings (TP.HCM, Đắk Lắk / Đắc Lắc, Bắc Kạn / Bắc Cạn, Kon Tum). So
+  "UBND An Giang", "UBND tỉnh An Giang" and "Ủy ban nhân dân tỉnh An Giang" are one body; "UBND tỉnh Hưng Yên" and
+  "UBND thành phố Hưng Yên" are two (a province and a city); a field that says only "UBND" names none. A joint
+  document's issuers ("Bộ Tài chính, Bộ Y tế") count one by one.
+
+`pack overlay` and `pack build --metadata` print and record (`stats.metadata`) the rows kept apart this way:
+`kept_apart_issuer_differs` (a document had the number but another body's issuer) and `kept_apart_no_issuer` (an
+issuer was missing where it would decide), with examples in `stats.metadata.crosswalk`. Rows kept apart become new
+documents, so a reference to that number then needs the issuer to resolve; fill in the issuer, or the issue date.
 
 ## Precedence (profile `vileon+…+metadata`)
 

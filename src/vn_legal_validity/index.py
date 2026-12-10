@@ -25,6 +25,8 @@ import polars as pl
 
 from vn_legal_validity.citations import CitedRef, answer_citations, extract_text_citations, parse_contract
 from vn_legal_validity.dates import add_days, as_date
+from vn_legal_validity.issuers import issuer_key as _issuer_key
+from vn_legal_validity.issuers import same_issuer as _same_issuer
 from vn_legal_validity.pack import DOC_COLUMNS, META_COLUMNS, LazyTables, PackError, find_pack, read_manifest
 from vn_legal_validity.pack import verify as verify_pack
 from vn_legal_validity.types import (
@@ -128,22 +130,6 @@ class Meta:
 
 
 META_LABEL = "dữ liệu bổ sung"     # how texts name the adopter's own source
-
-
-def _issuer_key(s: str | None) -> str:
-    k = " ".join(re.sub(r"[^\w\s]", " ", V.strip_diacritics(V.nfc(s or "")).lower()).split())
-    for long, short in (("uy ban nhan dan", "ubnd"), ("hoi dong nhan dan", "hdnd"), ("thanh pho", "tp")):
-        k = k.replace(long, short)
-    return k
-
-
-def _same_issuer(a: str, b: str) -> bool:
-    """Two normalised issuer names name the same body when one is a whole-word phrase of the other: "an giang" names
-    "ubnd tinh an giang"; "ubnd tinh a" names no province (never a prefix of a word, which would be a guess)."""
-    if not a or not b:
-        return False
-    a2, b2 = f" {a} ", f" {b} "
-    return a2 in b2 or b2 in a2
 
 
 class ValidityIndex:

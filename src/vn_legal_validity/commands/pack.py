@@ -219,7 +219,15 @@ def _metadata_line(stats: dict[str, Any]) -> str:
             f"{stats.get('metadata_only_documents', 0):,} new documents, {stats.get('successor_events', 0):,} "
             "replacements"
             + (f"; {stats['rows_without_number']:,} rows without a number skipped" if stats.get("rows_without_number")
-               else ""))
+               else "")
+            + _kept_apart(stats))
+
+
+def _kept_apart(stats: dict[str, Any]) -> str:
+    """Local rows that stayed new documents because of the issuer (docs/metadata-source.md, "How rows join")."""
+    parts = [f"{n:,} {what}" for n, what in ((stats.get("kept_apart_issuer_differs", 0), "issuer differs"),
+                                             (stats.get("kept_apart_no_issuer", 0), "issuer missing")) if n]
+    return f"; kept apart: {', '.join(parts)} (local numbers join only the same issuer)" if parts else ""
 
 
 def _change_line(report: dict[str, Any], against: str) -> str | None:

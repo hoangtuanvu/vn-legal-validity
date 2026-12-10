@@ -54,7 +54,8 @@ Một file CSV (UTF-8, có dòng tiêu đề), Parquet hoặc JSON Lines; mỗi 
 | `issue_date` | nên có | ngày ban hành: phân biệt các văn bản trùng số hiệu |
 | `effective_date`, `end_date` | nếu biết | `end_date` cho `ended` (thiếu thì tính từ `as_of`) |
 | `successor_numbers` | nếu biết | số hiệu văn bản thay thế, cách nhau bằng `;` |
-| `issuer`, `doc_type`, `title` | tuỳ chọn | cho văn bản gói nền chưa có, và để tra theo cơ quan ban hành |
+| `issuer` | **cần cho văn bản địa phương** | cơ quan ban hành, ví dụ `UBND tỉnh An Giang`: số hiệu …/QĐ-UBND, …/NQ-HĐND trùng nhau giữa các tỉnh, nên những dòng này ghép theo cơ quan ban hành |
+| `doc_type`, `title` | tuỳ chọn | cho văn bản gói nền chưa có |
 | `id` | tuỳ chọn | mã của bạn, giữ làm nguồn gốc |
 
 Tình trạng theo cách ghi của vbpl.vn: Còn hiệu lực → `in_force`; Hết hiệu lực toàn bộ, Không còn phù hợp → `ended`;
@@ -73,8 +74,10 @@ Ba quy tắc:
 
 1. **Xuất toàn bộ bảng mỗi lần**, không chỉ phần thay đổi. Mỗi lần chạy thay hẳn lần trước: văn bản vắng mặt trong file
    thì lớp hiệu lực chỉ còn theo ViLeOn và vbpl.vn.
-2. **Luôn có `issue_date`.** Thiếu nó, một số hiệu mà nhiều văn bản dùng chung (thường là quyết định của các tỉnh)
-   không ghép được và thành một văn bản riêng.
+2. **Luôn có `issue_date`, và `issuer` cho văn bản địa phương.** Một số hiệu như `25/2024/QĐ-UBND` có ở hàng chục
+   tỉnh. Văn bản địa phương chỉ ghép với văn bản của **cùng** cơ quan ban hành: cách viết khác nhau vẫn khớp
+   (`UBND An Giang`, `UBND tỉnh An Giang`, `Ủy ban nhân dân tỉnh An Giang`), nhưng không bao giờ ghép sang tỉnh khác.
+   Thiếu `issuer` thì chỉ ghép được khi ngày ban hành trùng đúng một văn bản; còn lại thành văn bản riêng.
 3. **`as_of` là ngày thu thập**, không phải ngày xuất file.
 
 File có dòng sai (tình trạng lạ, ngày sai, thiếu `as_of`) thì lệnh dừng, chỉ ra số dòng, và không tạo gói nào. Dòng
@@ -123,7 +126,7 @@ gói mới, kiểm checksum, rồi đổi trong lúc vẫn phục vụ (đo trê
 Docker: chưa có ảnh công khai, nên build ảnh từ mã nguồn (trong thư mục repository), một lần cho mỗi phiên bản:
 
 ```bash
-docker build -f deploy/Dockerfile -t vn-legal-validity:0.3.0 .
+docker build -f deploy/Dockerfile -t vn-legal-validity:0.3.1 .
 ```
 
 Chạy dịch vụ (thư mục gói trên máy chủ: `/srv/packs`, gắn chỉ đọc). Ảnh đặt sẵn `VN_LEGAL_VALIDITY_PACK=/packs/current`
@@ -131,7 +134,7 @@ và chạy được với bất kỳ UID nào:
 
 ```bash
 docker run -d -p 8080:8080 -v /srv/packs:/packs:ro -e VN_LEGAL_VALIDITY_API_TOKENS="$TOKEN" \
-    vn-legal-validity:0.3.0 vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
+    vn-legal-validity:0.3.1 vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
 ```
 
 Link `current` là tương đối (chỉ chứa tên gói), nên đúng cả trên máy chủ lẫn trong container.
@@ -157,7 +160,7 @@ với UID của chủ thư mục; giới hạn 1 GiB là đủ:
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --memory=1g \
     -v /srv/packs:/packs -v /srv/exports:/exports:ro -e VN_LEGAL_VALIDITY_PACKS=/packs \
-    vn-legal-validity:0.3.0 vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
+    vn-legal-validity:0.3.1 vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
     --metadata /exports/trang-thai.csv --activate --keep 7
 ```
 
@@ -260,6 +263,8 @@ bại.
 | `… records no base pack` | lấy gói build bằng `pack build --metadata` làm nền | dùng gói build không có `--metadata` |
 | `… current is not a link` | có một thư mục tên `current` | đổi tên thư mục đó |
 | nhiều dòng thành `new documents` | thiếu `issue_date`, hoặc số hiệu ghi khác | thêm `issue_date` và `issuer` |
+| `kept apart: N issuer differs` | gói nền có số hiệu đó nhưng của cơ quan khác (thường là tỉnh khác) | đúng là văn bản khác thì không cần làm gì; nếu là cùng một cơ quan, sửa cách ghi `issuer` (xem ví dụ trong `pack info` của gói mới, mục `crosswalk.issuer_differs_examples`) |
+| `kept apart: N issuer missing` | văn bản địa phương thiếu `issuer` (ở dòng của bạn, hoặc ở văn bản trong gói nền) và ngày ban hành không trùng đúng một văn bản | thêm `issuer`, hoặc ghi đúng `issue_date` |
 | dịch vụ không đổi gói | thiếu `--watch`, `--pack` không phải `current`, hoặc gói mới lỗi | xem log `pack_watch` và metric `vn_legal_validity_pack_watch_checks_total{result="failed"}` |
 | ngày nào cũng ra mã 4 | ngưỡng quá chặt so với nhịp thay đổi của bạn | xem `pack diff`; nới ngưỡng (mục 7) |
 

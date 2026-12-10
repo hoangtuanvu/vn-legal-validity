@@ -2,6 +2,23 @@
 
 Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs carry a `format_version`).
 
+## 0.3.1 (2026-12-10)
+
+### Fixed
+- An adopter's row for a local document (…/QĐ-UBND, …/NQ-HĐND: numbers that repeat across provinces) could join
+  another province's document with the same number: the unique-number rule ignored the issuer. Local rows now join
+  only a document whose issuer names the same body ("UBND An Giang" = "Ủy ban nhân dân tỉnh An Giang"; never another
+  province, and never a province's document from its city's row), the unique-number rule needs an issuer on both
+  sides, and one to one is counted among the compatible documents only, so a row from province A joins A's document
+  even when the pack also holds B's. Central numbers join exactly as before (their type names the body), and so does
+  the ViLeOn ↔ vbpl crosswalk. On the real pack, 200 rows that reused a province's unique number with another
+  province's issuer: 200 joined the wrong document before, none now; the same 200 documents with re-spelled issuers:
+  200 joined before and now; 200 rows for numbers several provinces share, with the right issuer and no date: none
+  joined before, 200 now, each to its own province's document.
+- `pack overlay` and `pack build --metadata` say how many rows the issuer kept apart (`kept apart: N issuer differs,
+  M issuer missing`), with examples in the manifest (`stats.metadata.crosswalk`).
+- docs/metadata-source.md and docs/adopter-guide.vi.md: `issuer` is needed for local documents.
+
 ## 0.3.0 (2026-12-10)
 
 An adopter's own data, refreshed with one command per export ([docs/adopter-guide.vi.md](docs/adopter-guide.vi.md)).
