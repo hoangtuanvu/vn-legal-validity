@@ -2,7 +2,7 @@
 
 Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs carry a `format_version`).
 
-## 0.2.0 (unreleased: tagged once CI is green)
+## 0.2.0 (2026-12-10)
 
 First release meant for adoption.
 
