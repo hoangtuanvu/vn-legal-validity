@@ -1,6 +1,6 @@
 # Notebooks
 
-Seven notebooks that show what the validity layer does, on the real pack. The saved outputs come from
+Eight notebooks that show what the validity layer does, on the real pack. The saved outputs come from
 `vileon-2.0.0+vbpl-8977887` (ViLeOn 2.0.0, data as of 2026-11-08; vbpl.vn metadata of 2026-08-08), run on
 2026-12-09; each notebook's first cell says so.
 
@@ -13,6 +13,7 @@ Seven notebooks that show what the validity layer does, on the real pack. The sa
 | `04_agent_middleware` | the offline scripted-model agent of `examples/agent_e2e.py`: the validity lines on the search result, the stale citation caught, one repair turn, the final report |
 | `05_service` | the REST service in-process with token auth: probes, a lookup, a citation check, metrics; the MCP tools through an in-memory client |
 | `06_freshness` | what vbpl.vn changes in ViLeOn's verdicts; the `pack diff` report; change events for cache invalidation; the accuracy-audit sheet with a toy scoring |
+| `07_your_own_data` | an adopter's own status table over the base pack (`pack overlay`), made the pack in use (`--activate` moves `current`); a routine next-day refresh; a broken export refused (exit 4); rollback with `pack activate`; a service following `current` (`--watch`). Invented exports: real documents appear as counts only, every per-document example is a synthetic decision (951-953/2026); outputs of 2026-12-10 |
 
 ## Run them
 

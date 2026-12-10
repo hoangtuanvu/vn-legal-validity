@@ -16,7 +16,7 @@ from vn_legal_validity.types import (
     ValidityIndexProtocol,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 def __getattr__(name: str):  # the index is imported lazily so `import vn_legal_validity` stays light

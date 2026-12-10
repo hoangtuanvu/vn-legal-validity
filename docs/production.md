@@ -48,7 +48,7 @@ Chart: `deploy/helm/vn-legal-validity` (chart 0.2.0, appVersion 0.2.0).
 | `VN_LEGAL_VALIDITY_RELOAD_GUARD` | serve, mcp --http | `0` turns off the memory check before a hot reload (on by default) |
 | `POLARS_MAX_THREADS` | all | loader threads; `1` made no measurable difference in the container measurements |
 
-`serve` flags: `--host`, `--port`, `--pack`, `--profile`, `--log-format`, `--log-level`, `--limit-concurrency`,
+`serve` flags: `--host`, `--port`, `--pack`, `--profile`, `--watch`, `--log-format`, `--log-level`, `--limit-concurrency`,
 `--keep-alive-timeout`, `--graceful-timeout`, `--max-body-bytes`, `--no-docs`, `--print-openapi`,
 `--follow-channel`, `--check-every`. Profiles:
 `vileon+vbpl` (default), `vileon` (the reference evaluation's rules), and with an adopter's metadata `vileon+vbpl+metadata`.
@@ -72,7 +72,9 @@ Metrics (`/metrics`, Prometheus text): `vn_legal_validity_requests_total{route,m
 `vn_legal_validity_request_duration_seconds` (histogram), `vn_legal_validity_citations_total{flag}`,
 `vn_legal_validity_auth_failures_total`, `vn_legal_validity_ready`, `vn_legal_validity_pack_info`,
 `vn_legal_validity_pack_age_seconds`, `vn_legal_validity_pack_loaded_timestamp_seconds`,
-`vn_legal_validity_pack_reloads_total`, `vn_legal_validity_process_resident_memory_bytes`, `vn_legal_validity_build_info`.
+`vn_legal_validity_pack_reloads_total`, `vn_legal_validity_process_resident_memory_bytes`, `vn_legal_validity_build_info`, and with
+`--watch` `vn_legal_validity_pack_watch_checks_total{result}` (unchanged, reloaded, failed, error) and
+`vn_legal_validity_pack_watch_last_check_timestamp_seconds`.
 
 Suggested alerts:
 
@@ -87,6 +89,8 @@ Suggested alerts:
 | Memory | `vn_legal_validity_process_resident_memory_bytes > 1.2e9` | 15m |
 | References stop resolving | `sum(rate(vn_legal_validity_resolutions_total{outcome="resolved"}[30m])) / sum(rate(vn_legal_validity_resolutions_total[30m])) < 0.5` | 30m |
 | Unseen endings (data too old for the rate of change) | `sum(vn_legal_validity_pack_estimated_unseen_endings) > 500` | 1d |
+| The pack `current` points to does not load (`--watch`) | `increase(vn_legal_validity_pack_watch_checks_total{result=~"failed\|error"}[1h]) > 0` | 0m |
+| An adopter's refresh was refused (exit 4) or failed (exit 1) | the scheduler's alert on the job's exit code (a failed CronJob) | - |
 
 `vn_legal_validity_resolutions_total{route,outcome}` counts references by outcome (resolved, ambiguous, not_found,
 no_reference; `resolutions.py` maps every resolution method to one). A drop in the resolved share after a crawler
@@ -117,7 +121,7 @@ Every verdict carries `data_as_of` and `stale_data` (true 30 days after the newe
 |---|---|---|
 | ViLeOn knowledge graph | ViLeOn's author | a new ViLeOn release |
 | vbpl.vn metadata (Hugging Face mirror) | the dataset's maintainer | a new dataset revision |
-| The adopter's own crawl | the adopter | `pack build --metadata` (docs/metadata-source.md) |
+| The adopter's own crawl | the adopter | `pack overlay --activate` after each export (docs/adopter-guide.vi.md) |
 
 Automated: `pack upstream` says whether a rebuild is due; the scheduled CI job builds, runs `pack gate OLD NEW`
 (thresholds on state flips, new conflicts, removed documents and schema drift) and publishes to the `latest`

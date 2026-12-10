@@ -26,6 +26,32 @@ pack:
     tokenSecret:               # optional: a Secret with a read token for the registry
       name: ""
       key: token
+  # true: the pods reload by themselves when <mountPath>/<name> is a link that moves (`serve --watch`; set
+  # name: current and turn on refresh below). Off: pods pin a pack and roll to change it.
+  watch: false
+
+# An adopter's own validity metadata laid over the base pack on a schedule (docs/adopter-guide.vi.md): a CronJob runs
+# `pack overlay <base> --metadata /exports/<metadataFile> --out <mountPath> --activate --keep <keep>`. The job writes
+# into the pack volume (pack.existingClaim), which the pods mount read-only: with several replicas on several nodes it
+# must be ReadWriteMany, and the job's pod needs write access to it (an fsGroup in podSecurityContext, or OpenShift's
+# restricted SCC). The pods then use pack.name: current and pack.watch: true. A run that exits 4 (the change does not
+# look routine) is not retried and leaves `current` as it was: alert on failed jobs.
+refresh:
+  enabled: false
+  schedule: "0 2 * * *"
+  timeZone: ""                 # e.g. Asia/Ho_Chi_Minh (Kubernetes 1.27+)
+  base: vileon-2.0.0+vbpl-8977887    # the base pack in the pack volume
+  metadataClaim: ""            # a PVC holding your export, mounted read-only at /exports
+  metadataFile: status.csv     # the export's file name in that claim (CSV, Parquet or JSON Lines)
+  keep: 5                      # older overlays kept besides the active and the previous one
+  extraArgs: []                # e.g. ["--metadata-name", "crawl export"]
+  # Measured in the image with the 169k-document pack: ~850 MiB peak, ~8 s; a 768 MiB limit is killed.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      memory: 1536Mi
 
 rest:
   port: 8080

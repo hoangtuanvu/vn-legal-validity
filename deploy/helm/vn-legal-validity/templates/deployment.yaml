@@ -88,6 +88,9 @@ spec:
             {{- if not .Values.rest.docs }}
             - --no-docs
             {{- end }}
+            {{- if .Values.pack.watch }}
+            - --watch
+            {{- end }}
             {{- range .Values.rest.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -147,6 +150,9 @@ spec:
             - {{ .Values.rest.gracefulTimeoutSeconds | quote }}
             {{- if .Values.mcp.stateless }}
             - --stateless
+            {{- end }}
+            {{- if .Values.pack.watch }}
+            - --watch
             {{- end }}
             {{- range .Values.mcp.allowedHosts }}
             - --allowed-host

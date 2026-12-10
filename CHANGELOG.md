@@ -2,6 +2,47 @@
 
 Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs carry a `format_version`).
 
+## 0.3.0 (2026-12-10)
+
+An adopter's own data, refreshed with one command per export ([docs/adopter-guide.vi.md](docs/adopter-guide.vi.md)).
+
+### Your own data over a built pack
+- `pack overlay BASE --metadata FILE`: lays an adopter's validity metadata over a built pack, without ViLeOn's or
+  vbpl.vn's sources. The result equals `pack build --metadata` from the same sources, table for table (byte for byte)
+  and verdict for verdict (tests/test_overlay.py). An overlay given as the base (`current`, an earlier overlay) stands
+  for the pack it lies over, so each export replaces the previous one. Named `<base>+meta-<digest>` (the base, the
+  file, the options); the same inputs find and keep the pack they made; built aside and renamed into place; a
+  killed run's leftovers are removed by the next run.
+- `--activate`: gates the new pack against the pack `current` points to with a routine refresh's thresholds (state
+  flips ≤ 0.5%, ≤ 10% of the documents the adopter's data covers, ≤ 20 new conflicts, no removed document) and points
+  `current` at it. Exit 4 changes nothing and prints the `pack diff` to review and the `pack activate` to run. The
+  first activation checks integrity only and shows the change. `--keep N` deletes the base's older overlays (never
+  the active, the previous or a base pack).
+- `pack activate NAME`: points `current` at a verified pack (an override after review, or a rollback); a relative link
+  renamed over the old one.
+- Commands without `--pack` and `$VN_LEGAL_VALIDITY_PACK` use the pack `current` points to in the packs directory, else
+  the newest pack.
+- `pack diff` reports how many of the documents the old pack's adopter metadata covers change state.
+- Index loads in `pack build`, `diff` and `gate` free each index before the next one loads.
+
+### Service
+- `serve --watch`, `mcp --watch`: with `--pack current`, reload by themselves when the link moves (checked every
+  `--check-every`, default 60 s); a pack that fails to load keeps the previous one serving and is not retried until
+  the link moves again. Metrics `vn_legal_validity_pack_watch_checks_total{result}` and
+  `vn_legal_validity_pack_watch_last_check_timestamp_seconds`. `--check-every` defaults to 6h with `--follow-channel`.
+
+### Deployment
+- Helm chart 0.3.0: an optional `refresh` CronJob (off by default) runs the overlay with `--activate --keep` on the
+  pack volume; `pack.watch` adds `--watch` to the pods.
+
+### Materials
+- [docs/adopter-guide.vi.md](docs/adopter-guide.vi.md): a step-by-step guide in Vietnamese (the export, the first run,
+  the service, the daily cron and its exit codes, exit 4, rollback, the search index, privacy, Kubernetes,
+  troubleshooting).
+- `examples/metadata-example.csv` (synthetic) and `examples/refresh_daily.sh` (cron-ready; exit codes for alerts).
+- `notebooks/07_your_own_data`: an export over the base, a routine refresh, a broken export refused, rollback, a
+  service following `current`.
+
 ## 0.2.0 (2026-12-10)
 
 First release meant for adoption.

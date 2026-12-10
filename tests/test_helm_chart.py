@@ -62,3 +62,30 @@ def test_everything_on() -> None:
                                    "--set", "pack.pull.url=https://x"]])                  # pull without the pin
 def test_wrong_pack_settings_are_refused(args: list[str]) -> None:
     assert _template(*args).returncode != 0
+
+
+REFRESH = ["--set", "refresh.enabled=true", "--set", "refresh.metadataClaim=exports", "--set", "pack.name=current",
+           "--set", "pack.watch=true", "--set", "mcp.enabled=true"]
+
+
+def test_no_refresh_and_no_watch_by_default() -> None:
+    y = _template().stdout
+    assert "kind: CronJob" not in y and "--watch" not in y
+
+
+def test_refresh_overlays_on_a_schedule_and_the_pods_follow_current() -> None:
+    out = _template(*REFRESH, "--set", "refresh.timeZone=Asia/Ho_Chi_Minh", "--set", "refresh.keep=3")
+    assert out.returncode == 0, out.stderr
+    y = out.stdout
+    cron = y[y.index("kind: CronJob"):]
+    for line in ("- overlay", '- "vileon-2.0.0+vbpl-8977887"', '- "/exports/status.csv"', "- --activate", '- "3"',
+                 'timeZone: "Asia/Ho_Chi_Minh"', "concurrencyPolicy: Forbid", "backoffLimit: 0", "claimName: exports"):
+        assert line in cron, line
+    assert "readOnly: true" in cron[cron.index("name: exports"):]       # the export is only read
+    assert y.count("- --watch") == 2 and y.count('value: "/packs/current"') == 2      # rest and mcp
+
+
+def test_refresh_needs_the_shared_volume_and_an_export() -> None:
+    assert _template(*REFRESH, *PULL).returncode != 0
+    out = _template("--set", "refresh.enabled=true")
+    assert out.returncode != 0 and "refresh.metadataClaim" in out.stderr

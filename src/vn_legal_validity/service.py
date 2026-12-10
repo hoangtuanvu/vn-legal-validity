@@ -27,6 +27,7 @@ import logging.config
 import os
 import re
 import signal
+import sys
 import threading
 import time
 import uuid
@@ -286,6 +287,16 @@ class Metrics:
                     metric("vn_legal_validity_pack_follow_last_check_timestamp_seconds", "gauge", "When the channel was "
                            "last checked (Unix time).",
                            [f"vn_legal_validity_pack_follow_last_check_timestamp_seconds {int(follow.last_check)}"])
+            watch = holder.watch
+            if watch is not None:
+                metric("vn_legal_validity_pack_watch_checks_total", "counter", "Checks of the pack link (serve --watch) "
+                       "by result: unchanged, reloaded, failed (the pack it points to did not load: the previous one "
+                       "keeps serving), error (the link points at no pack).",
+                       [f"vn_legal_validity_pack_watch_checks_total{_labels(result=k)} {n}" for k, n in watch.checks.items()])
+                if watch.last_check is not None:
+                    metric("vn_legal_validity_pack_watch_last_check_timestamp_seconds", "gauge", "When the pack link was "
+                           "last checked (Unix time).",
+                           [f"vn_legal_validity_pack_watch_last_check_timestamp_seconds {int(watch.last_check)}"])
             index = holder.current
             if index is not None:
                 info = _safe_info(index)
@@ -339,6 +350,7 @@ class IndexHolder:
         self.last_error: str | None = None
         self.reloads = {"ok": 0, "error": 0}
         self.follow: ChannelFollower | None = None     # set when the service follows a registry channel (E7)
+        self.watch: PackWatcher | None = None          # set when the service follows a moving link (--watch)
         self._lock = threading.Lock()
 
     @property
@@ -540,7 +552,7 @@ def start_follower(holder: IndexHolder, args: Any) -> ChannelFollower | None:
         D._check_channel(channel)
     except D.DistributionError as e:
         raise ConfigError(f"--follow-channel: {e}") from None
-    interval = parse_interval(getattr(args, "check_every", "6h"))     # the options first, then the environment
+    interval = parse_interval(getattr(args, "check_every", None) or "6h")    # the options first, then the environment
     base = getattr(args, "registry_url", None)
     if not base:
         try:
@@ -549,6 +561,96 @@ def start_follower(holder: IndexHolder, args: Any) -> ChannelFollower | None:
             raise ConfigError(f"--follow-channel: no pack registry: pass --registry-url or set {D.BASE_ENV}") from None
     return ChannelFollower(holder, channel, interval=interval, base=base,
                            packs_dir=getattr(args, "follow_packs_dir", None)).start()
+
+
+# -------------------------------------------------------------------------------------- following a link (--watch)
+def _resolve_pack(ref: str | None) -> str:
+    from vn_legal_validity.pack import find_pack
+
+    return os.path.realpath(find_pack(ref))
+
+
+class PackWatcher:
+    """Keeps a service on the pack its ``--pack`` link points to (``serve --pack current --watch``). A background
+    thread resolves the link at each interval; when it names another pack directory (``pack overlay --activate`` or
+    ``pack activate`` moved it), the holder reloads (checksums verified, the reload guard applies, swapped
+    atomically). A pack that fails to load keeps the previous one serving and is not tried again until the link
+    moves on. Several replicas sharing the directory each follow it by themselves."""
+
+    def __init__(self, holder: IndexHolder, *, interval: float,
+                 resolve: Callable[[str | None], str] | None = None) -> None:
+        self.holder, self.interval = holder, interval
+        self._resolve = resolve or _resolve_pack
+        self.checks = {"unchanged": 0, "reloaded": 0, "failed": 0, "error": 0}
+        self.last_check: float | None = None
+        self.last_error: str | None = None
+        self.refused: str | None = None
+        try:
+            self.loaded: str | None = self._resolve(holder.pack_ref)
+        except Exception:  # resolved again at each check
+            self.loaded = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        holder.watch = self
+
+    def check_once(self) -> dict[str, Any]:
+        """One check; never raises."""
+        try:
+            try:
+                target = self._resolve(self.holder.pack_ref)
+            except Exception as e:  # the link points at no pack: keep serving
+                self.checks["error"] += 1
+                self.last_error = f"{type(e).__name__}: {e}"
+                log.warning("pack link check failed; still serving the current pack", extra={"fields": {
+                    "event": "pack_watch", "error": self.last_error}})
+                return {"ok": False, "error": self.last_error}
+            if target in (self.loaded, self.refused):
+                self.checks["unchanged"] += 1
+                return {"ok": True, "changed": False}
+            result = self.holder.reload()
+            if not result["ok"]:
+                self.refused, self.last_error = target, result["error"]
+                self.checks["failed"] += 1
+                log.warning("the pack link moved but that pack did not load; still serving the previous one",
+                            extra={"fields": {"event": "pack_watch", "error": self.last_error}})
+                return {"ok": False, "error": self.last_error}
+            self.loaded, self.refused, self.last_error = target, None, None
+            self.checks["reloaded"] += 1
+            log.info("the pack link moved: reloaded", extra={"fields": {
+                "event": "pack_watch", "pack": result["pack"], "previous": result["previous"]}})
+            return {"ok": True, "changed": True, "pack": result["pack"], "previous": result["previous"]}
+        finally:
+            self.last_check = time.time()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.check_once()
+
+    def start(self) -> PackWatcher:
+        self._thread = threading.Thread(target=self._run, name="vn-legal-validity-watch", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def start_watcher(holder: IndexHolder, args: Any) -> PackWatcher | None:
+    """The watcher ``--watch`` asks for, started; None when not watching. ConfigError on a bad option."""
+    if not getattr(args, "watch", False):
+        return None
+    if getattr(args, "follow_channel", None):
+        raise ConfigError("--watch and --follow-channel: pick one (a link you move, or a registry channel)")
+    if not holder.pack_ref:
+        raise ConfigError("--watch needs --pack (a link such as current)")
+    return PackWatcher(holder, interval=parse_interval(getattr(args, "check_every", None) or "60")).start()
+
+
+def start_updates(holder: IndexHolder, args: Any) -> ChannelFollower | PackWatcher | None:
+    """The pack updates the options ask for: ``--follow-channel`` or ``--watch`` (not both), started."""
+    if getattr(args, "watch", False) and getattr(args, "follow_channel", None):
+        raise ConfigError("--watch and --follow-channel: pick one (a link you move, or a registry channel)")
+    return start_follower(holder, args) or start_watcher(holder, args)
 
 
 def install_reload_signal(holder: IndexHolder) -> bool:
@@ -597,6 +699,23 @@ class TextFormatter(logging.Formatter):
         return line
 
 
+class StdoutHandler(logging.StreamHandler):
+    """A StreamHandler on the ``sys.stdout`` of the moment a record is written, not of the moment logging was
+    configured: a replaced stdout (a test's capture, a notebook) never leaves the service writing to a closed stream.
+    In a service, stdout never changes, so this is a plain stdout handler."""
+
+    def __init__(self) -> None:
+        super().__init__(sys.stdout)
+
+    @property
+    def stream(self) -> Any:
+        return sys.stdout
+
+    @stream.setter
+    def stream(self, value: Any) -> None:     # StreamHandler sets it; the current stdout always wins
+        pass
+
+
 def logging_config(level: str = "info", fmt: str = "json") -> dict[str, Any]:
     """A logging.config dict for the service and for uvicorn (``uvicorn.run(log_config=...)``). uvicorn's own access
     log is off: it would print URLs, whose query strings carry references."""
@@ -606,7 +725,7 @@ def logging_config(level: str = "info", fmt: str = "json") -> dict[str, Any]:
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {"default": {"()": formatter}},
-        "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "default", "stream": "ext://sys.stdout"}},
+        "handlers": {"stdout": {"()": "vn_legal_validity.service.StdoutHandler", "formatter": "default"}},
         "loggers": {
             "vn_legal_validity": {"handlers": ["stdout"], "level": lvl, "propagate": False},
             "uvicorn": {"handlers": ["stdout"], "level": lvl, "propagate": False},
@@ -765,8 +884,12 @@ def add_service_arguments(parser: Any) -> None:
     parser.add_argument("--follow-channel", metavar="CHANNEL", help="single-instance deployments: pull and load the "
                         "pack this registry channel names, at start and then --check-every (e.g. stable; off by "
                         "default; Kubernetes pins packs and rolls pods instead)")
-    parser.add_argument("--check-every", default="6h", metavar="INTERVAL",
-                        help="how often --follow-channel checks: 30m, 6h, 1d or seconds (default 6h, at least 60 s)")
+    parser.add_argument("--watch", action="store_true", help="reload by itself when --pack is a link that moves to "
+                        "another pack (--pack current, moved by `pack overlay --activate` or `pack activate`); checks "
+                        "every --check-every (default 60 s)")
+    parser.add_argument("--check-every", default=None, metavar="INTERVAL",
+                        help="how often --follow-channel (default 6h) or --watch (default 60s) checks: 90s, 30m, 6h, "
+                        "1d or seconds (at least 60 s)")
     from vn_legal_validity import _site
 
     parser.add_argument("--registry-url", help="registry of --follow-channel (default: $VN_LEGAL_VALIDITY_PACK_URL, "

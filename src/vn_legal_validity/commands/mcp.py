@@ -39,7 +39,7 @@ def run(args: argparse.Namespace, name: str) -> int:
         configure_logging,
         holder_for,
         install_reload_signal,
-        start_follower,
+        start_updates,
         uvicorn_options,
         warn_if_open,
     )
@@ -64,7 +64,7 @@ def run(args: argparse.Namespace, name: str) -> int:
         return fail(name, str(e))
     install_reload_signal(holder)
     try:
-        start_follower(holder, args)
+        start_updates(holder, args)
     except ConfigError as e:
         return fail(name, str(e))
     if not args.http:

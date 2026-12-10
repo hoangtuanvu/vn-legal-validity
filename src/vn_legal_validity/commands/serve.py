@@ -41,7 +41,7 @@ def run(args: argparse.Namespace, name: str) -> int:
         configure_logging,
         holder_for,
         install_reload_signal,
-        start_follower,
+        start_updates,
         uvicorn_options,
         warn_if_open,
     )
@@ -64,7 +64,7 @@ def run(args: argparse.Namespace, name: str) -> int:
     warn_if_open(auth, "rest")
     install_reload_signal(holder)
     try:
-        start_follower(holder, args)
+        start_updates(holder, args)
     except ConfigError as e:
         return fail(name, str(e))
     app = create_app(holder, auth=auth, metrics=Metrics("rest"), docs=not args.no_docs,

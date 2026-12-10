@@ -1,16 +1,27 @@
 # An adopter's own validity metadata (third source)
 
 ViLeOn's validity data is a snapshot (2026-11-08) and vbpl.vn's mirror is older (2026-08-08). An adopter that crawls
-legal documents itself usually knows newer statuses. `pack build --metadata` adds that knowledge as a third source,
-so the layer stays fresh between pack releases, with every verdict still traceable to its source.
+legal documents itself usually knows newer statuses. `pack overlay` adds that knowledge to a built pack as a third
+source, so the layer stays fresh between pack releases, with every verdict still traceable to its source. The
+step-by-step guide for operators (in Vietnamese): [adopter-guide.vi.md](adopter-guide.vi.md).
+
+```bash
+# after each export: lay it over the base pack; --activate gates it and points `current` at it
+vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 --metadata corpus-status.csv --metadata-as-of 2026-12-01 \
+    --activate --keep 7
+vn-legal-validity serve --pack current --watch        # the service follows `current` by itself
+```
+
+`pack overlay` needs the base pack only, not ViLeOn's or vbpl.vn's sources, and gives the pack `pack build --metadata`
+gives from those sources (tests/test_overlay.py compares them table by table, byte for byte, and verdict by verdict).
+Each export replaces the previous one: an overlay given as the base (`current`, say) stands for the pack it lies over,
+so exports never stack. The same base, file and options find the pack they made before. Building from the sources in
+one step remains possible:
 
 ```bash
 vn-legal-validity pack build --vileon <ViLeOn build/kg> --vbpl <vbpl data dir> --vbpl-revision <rev> \
     --metadata corpus-status.csv --metadata-as-of 2026-12-01 --metadata-name "corpus export 2026-12-01"
-vn-legal-validity pack diff vileon-2.0.0+vbpl-8977887 vileon-2.0.0+vbpl-8977887+meta-<sha7> --on 2026-12-09
 ```
-
-Review the diff (state flips, new conflicts) before the new pack goes live.
 
 ## File
 
@@ -62,6 +73,26 @@ Profile `vileon` ignores the metadata, and a pack built without it is unchanged.
 The pack records the source (`name: metadata`, the file name or `--metadata-name`, its sha256, `as_of` = the newest
 row), the join statistics (matched, metadata-only documents, rejected year mismatches, successor events) and
 `format_version: 2` (readers must know the `meta_*` columns).
+
+## Activation: `--activate`, `pack activate`, `current`
+
+- The pack in use is the link `current` in the packs directory. It holds the pack's name only, so it resolves wherever
+  the directory is mounted, and it is switched atomically. `serve --pack current --watch` (and `mcp`) reload when it
+  moves; commands without `--pack` use it.
+- The first activation (no `current` yet, or one without adopter metadata) checks integrity only: format, checksums,
+  drift, every profile loads, the known answers hold. The change is printed, not limited: the whole effect of the
+  adopter's data is change at that point.
+- Later activations also bound the change against the pack in use: state flips ≤ 0.5% of all documents
+  (`--max-flip-share`), ≤ 10% of the documents the adopter's data covers (`--max-metadata-flip-share`), ≤ 20 new
+  conflicts (`--max-new-conflicts`), no removed document (`--max-removed-share`). A broken export (every row "ended",
+  a shifted column) fails the second bound whatever the corpus size; a day's crawl stays far below it.
+- Exit codes: 0 done (also when that very pack is already active); 1 failed (a bad export or a missing base: nothing
+  is built); 2 a usage error; 4 built but not activated: a person runs the printed `pack diff`, then `pack activate`
+  the new pack or fixes the export.
+- `pack activate NAME` points `current` at a verified pack: an override after review, or a rollback. `--keep N` deletes
+  the base's older overlays beyond the N newest, never the active one, the previous one or a base pack.
+- Resources, measured in the image with the 169k-document pack: about 850 MiB at peak and 8 s per run; a 768 MiB
+  limit is killed, 1 GiB works.
 
 ## Whose data it is
 

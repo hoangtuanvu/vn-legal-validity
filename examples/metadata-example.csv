@@ -1,0 +1,8 @@
+number,issue_date,status,as_of,effective_date,end_date,successor_numbers,issuer,doc_type,title,id
+915/2025/QĐ-UBND,2025-03-10,in_force,2026-12-01,2025-03-20,,,UBND tỉnh Mẫu,Quyết định,Quy chế mẫu (ví dụ),vd-001
+907/2021/QĐ-UBND,2021-02-01,ended,2026-12-01,2021-02-15,2025-03-20,915/2025/QĐ-UBND,UBND tỉnh Mẫu,Quyết định,Quy chế mẫu cũ (ví dụ),vd-002
+922/2024/NQ-HĐND,2024-07-12,partly_ended,2026-12-01,2024-08-01,,,HĐND tỉnh Mẫu,Nghị quyết,Nghị quyết mẫu về phí (ví dụ),vd-003
+903/2026/QĐ-UBND,5/1/2026,suspended,1/12/2026,15/1/2026,,,UBND tỉnh Thử,Quyết định,Quyết định mẫu tạm ngưng (ví dụ),vd-004
+940/2026/QĐ-UBND,2026-11-20,not_yet_effective,2026-12-01,2027-01-01,,,UBND tỉnh Thử,Quyết định,Quyết định mẫu chưa có hiệu lực (ví dụ),vd-005
+909/2019/QĐ-UBND,2019-04-02,unknown,2026-12-01,,,,UBND tỉnh Thử,Quyết định,Quyết định mẫu chưa rõ tình trạng (ví dụ),vd-006
+930/2022/QĐ-UBND,2022-09-15,ended,2026-12-01,2022-10-01,2026-06-30,,UBND tỉnh Thử,Quyết định,Quyết định mẫu hết hiệu lực (ví dụ),vd-007

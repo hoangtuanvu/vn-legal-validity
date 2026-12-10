@@ -89,11 +89,27 @@ prompt = vi.repair_prompt(report)          # one Vietnamese instruction for a re
 shows a badge, a stale citation caught and the repair turn (`--pack <pack>` for the real index, `--deep` for Deep
 Agents).
 
+## Your own data
+
+An adopter that crawls legal documents usually knows newer statuses than the public sources. One command per export
+lays its status table over the base pack, checks the change and makes it the pack in use; the service follows by itself:
+
+```bash
+vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 --metadata status.csv --activate --keep 7
+vn-legal-validity serve --pack current --watch
+```
+
+A routine refresh goes live by itself; a broken export does not (exit 4, nothing changes); `pack activate` rolls back.
+Step-by-step guide (Vietnamese): [docs/adopter-guide.vi.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/adopter-guide.vi.md). The file format and the
+precedence rules: [docs/metadata-source.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/metadata-source.md). A cron-ready script:
+[examples/refresh_daily.sh](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/examples/refresh_daily.sh); a synthetic export: [examples/metadata-example.csv](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/examples/metadata-example.csv).
+
 ## Notebooks
 
-Seven notebooks in [notebooks/](https://github.com/hoangtuanvu/vn-legal-validity/tree/main/notebooks/) run the layer on the real pack, outputs saved (GitHub renders them):
+Eight notebooks in [notebooks/](https://github.com/hoangtuanvu/vn-legal-validity/tree/main/notebooks/) run the layer on the real pack, outputs saved (GitHub renders them):
 quickstart, validity-aware retrieval, the citation guard, coverage and conflicts (with a chart), the agent
-middleware, the REST and MCP service, and freshness (diff, change events, the accuracy audit). Each runs in a few
+middleware, the REST and MCP service, freshness (diff, change events, the accuracy audit), and your own data (an
+export over the base pack, a routine refresh, a broken export refused, rollback). Each runs in a few
 seconds after `uv sync --group notebooks`; CI runs them all against a synthetic pack ([notebooks/README.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/notebooks/README.md)).
 
 ## Measured (2026-12-09, pack `vileon-2.0.0+vbpl-8977887`)
@@ -116,5 +132,5 @@ seconds after `uv sync --group notebooks`; CI runs them all against a synthetic 
   `pack diff` reviews a rebuilt pack before rollout; `audit-pack` measures accuracy with a human reviewer.
 - REST and MCP over HTTP take bearer tokens; probes and `/metrics` stay open (docs/recipes/rest.md).
 
-Status: 0.2.0 (release candidate). Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
+Status: 0.3.0. Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
 Nothing here is legal advice.

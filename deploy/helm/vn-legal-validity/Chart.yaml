@@ -2,5 +2,5 @@ apiVersion: v2
 name: vn-legal-validity
 description: Validity layer for Vietnamese legal AI (REST service, optional MCP over HTTP). Deterministic, no LLM.
 type: application
-version: 0.2.0
-appVersion: "0.2.0"
+version: 0.3.0
+appVersion: "0.3.0"

@@ -8,10 +8,14 @@ only with ``evidence=True`` (local packs); a distributed pack waits for the rele
 from __future__ import annotations
 
 import datetime as dt
+import gc
 import hashlib
 import json
 import os
-from collections.abc import Callable, Mapping
+import secrets
+import shutil
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -56,14 +60,18 @@ def packs_dir() -> Path:
 
 
 def find_pack(ref: str | os.PathLike | None = None) -> Path:
-    """A pack directory from a path, a name in :func:`packs_dir`, ``$VN_LEGAL_VALIDITY_PACK``, or the newest pack."""
+    """A pack directory from a path, a name in :func:`packs_dir`, ``$VN_LEGAL_VALIDITY_PACK``, else the pack
+    ``current`` points to in the packs directory (``pack activate``), else the newest pack."""
     ref = ref or os.environ.get("VN_LEGAL_VALIDITY_PACK")
     if ref:
         for cand in (Path(ref).expanduser(), packs_dir() / str(ref)):
             if (cand / "manifest.json").is_file():
                 return cand
         raise PackError(f"no pack at {ref!r} (looked for manifest.json there and in {packs_dir()})")
-    found = sorted((p for p in packs_dir().glob("*/manifest.json")), key=lambda p: p.stat().st_mtime)
+    if (packs_dir() / CURRENT / "manifest.json").is_file():
+        return packs_dir() / CURRENT
+    found = sorted((p for p in packs_dir().glob("*/manifest.json") if not p.parent.name.startswith(".")),
+                   key=lambda p: p.stat().st_mtime)
     if not found:
         raise PackError(f"no pack in {packs_dir()}: build one with `vn-legal-validity pack build`")
     return found[-1].parent
@@ -390,6 +398,33 @@ def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataF
     return docs_df, events_df
 
 
+def _apply_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, metadata: Path, metadata_as_of: str | None,
+                    log: Callable[[str], None]) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Any]]:
+    """An adopter's metadata file read (:func:`read_metadata`) and joined (:func:`_with_metadata`), the same way for
+    ``pack build --metadata`` and ``pack overlay``; the stats carry the source's as-of date (its newest row)."""
+    mdf, meta_stats = read_metadata(metadata, metadata_as_of)
+    docs_df, events_df = _with_metadata(docs_df, events_df, mdf, meta_stats)
+    meta_stats["as_of"] = mdf["meta_as_of"].max() if mdf.height else metadata_as_of
+    log(f"metadata: {meta_stats['rows_used']:,} rows, {meta_stats['matched']:,} matched, "
+        f"{meta_stats['metadata_only_documents']:,} new documents, {meta_stats['successor_events']:,} events")
+    return docs_df, events_df, meta_stats
+
+
+def _metadata_digest(metadata_sha256: str, metadata_as_of: str | None, metadata_name: str | None) -> str:
+    """What names a pack built with ``--metadata``: the file and the options that change the pack, so another
+    ``--metadata-as-of`` or ``--metadata-name`` never writes over a pack of the same file (:func:`_overlay_digest`
+    adds the base pack)."""
+    payload = {"metadata": metadata_sha256, "metadata_as_of": metadata_as_of, "metadata_name": metadata_name}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _metadata_source(metadata: Path, metadata_name: str | None, meta_stats: dict[str, Any], digest: str) -> dict[str, Any]:
+    """The manifest's record of an adopter's metadata source."""
+    return {"name": "metadata", "dataset": metadata_name or metadata.name, "as_of": meta_stats["as_of"],
+            "licence": "the adopter's own data: a pack built with it stays with the adopter",
+            "attribution": metadata_name or "the adopter's validity metadata", "inputs": {metadata.name: digest}}
+
+
 def _vileon_documents(t: pl.DataFrame) -> pl.DataFrame:
     def col(name, dtype=pl.Utf8):
         return pl.col(name).cast(dtype) if name in t.columns else pl.lit(None, dtype=dtype)
@@ -588,12 +623,8 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
         log(f"drift: {line}")
     meta_stats: dict[str, Any] | None = None
     if metadata is not None:
-        mdf, meta_stats = read_metadata(Path(metadata), metadata_as_of)
-        docs_df, events_df = _with_metadata(docs_df, events_df, mdf, meta_stats)
-        meta_stats["as_of"] = mdf["meta_as_of"].max() if mdf.height else metadata_as_of
+        docs_df, events_df, meta_stats = _apply_metadata(docs_df, events_df, Path(metadata), metadata_as_of, log)
         stats["metadata"] = meta_stats
-        log(f"metadata: {meta_stats['rows_used']:,} rows, {meta_stats['matched']:,} matched, "
-            f"{meta_stats['metadata_only_documents']:,} new documents, {meta_stats['successor_events']:,} events")
     arts = vt["articles"]
     articles_df = arts.select(pl.col("article_id").cast(pl.Utf8), pl.col("doc_id").cast(pl.Utf8),
                               pl.col("article_no").cast(pl.Utf8),
@@ -602,8 +633,9 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
                               (pl.col("position") if "position" in arts.columns else pl.int_range(pl.len())).cast(pl.Int64).alias("position"))
     rev = (vbpl_revision or "unknown")[:7]
     meta_digest = sha256_file(Path(metadata)) if metadata is not None else None
+    name_digest = _metadata_digest(meta_digest, _meta_date(metadata_as_of), metadata_name) if meta_digest else None
     name = name or ((f"vileon-{vileon_version}+vbpl-{rev}" if vbpl_dir is not None else f"vileon-{vileon_version}")
-                    + (f"+meta-{meta_digest[:7]}" if meta_digest else ""))
+                    + (f"+meta-{name_digest[:7]}" if name_digest else ""))
     out = Path(out_dir or packs_dir()) / name
     out.mkdir(parents=True, exist_ok=True)
     docs_df.write_parquet(out / "documents.parquet")
@@ -625,11 +657,8 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
                         "inputs": {n: sha256_file(Path(vbpl_dir) / n) for n in ("metadata.parquet", "relationships.parquet")
                                    if (Path(vbpl_dir) / n).is_file()}})
     if meta_stats is not None:
-        assert metadata is not None  # meta_stats is only computed from a metadata file
-        sources.append({"name": "metadata", "dataset": metadata_name or Path(metadata).name, "as_of": meta_stats["as_of"],
-                        "licence": "the adopter's own data: a pack built with it stays with the adopter",
-                        "attribution": metadata_name or "the adopter's validity metadata",
-                        "inputs": {Path(metadata).name: meta_digest}})
+        assert metadata is not None and meta_digest is not None  # meta_stats is only computed from a metadata file
+        sources.append(_metadata_source(Path(metadata), metadata_name, meta_stats, meta_digest))
     fused = "vileon" + ("+vbpl" if vbpl_dir is not None else "") + ("+metadata" if meta_stats is not None else "")
     snapshots = {"vileon": vileon_as_of, **({"vbpl": vbpl_as_of} if vbpl_dir is not None else {}),
                  **({"metadata": meta_stats["as_of"]} if meta_stats is not None else {})}
@@ -680,6 +709,8 @@ def _add_counts(out: Path, manifest: dict[str, Any], count_on: str | None, log: 
                            **({"metadata_status": m.status, "metadata_end": m.end} if m else {})})
             manifest["conflict_examples"] = ex
         log(f"{profile}: {counts[profile]}")
+        del idx, states
+        gc.collect()        # an index holds cycles: free it before the next profile loads (one index at a time)
     manifest["state_counts"] = counts
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -695,6 +726,243 @@ def read_release(vileon_dir: Path) -> dict[str, str]:
     except json.JSONDecodeError as e:
         raise PackError(f"{f}: not valid JSON ({e})") from None
     return {k: str(data[k]) for k in ("version", "as_of", "commit") if data.get(k)}
+
+
+# ----------------------------------------------------------------------------------------------- overlay
+OVERLAY_STAGING = ".overlay-staging"     # built here, then renamed into place: a pack appears whole or not at all
+STALE_STAGING_SECONDS = 3600            # a build takes seconds: an older staging directory is a killed run's leftover
+
+
+def _clean_staging(root: Path) -> None:
+    """Remove what runs killed before their cleanup left behind (an out-of-memory kill skips ``finally``)."""
+    import time
+
+    for d in root.glob(f"{OVERLAY_STAGING}-*"):
+        try:
+            if d.is_dir() and not d.is_symlink() and time.time() - d.stat().st_mtime > STALE_STAGING_SECONDS:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def holds_metadata(manifest: Mapping[str, Any]) -> bool:
+    """Whether a pack carries an adopter's metadata (a ``metadata`` source, format 2)."""
+    return any(s.get("name") == "metadata" for s in manifest.get("sources") or [])
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """What :func:`build_overlay` made: the pack, the base pack it lies over, whether an identical pack existed
+    already (it is kept as it is), and how the metadata joined (``rows_used``, ``matched``, ...)."""
+
+    path: Path
+    base: Path
+    base_name: str
+    reused: bool
+    stats: dict[str, Any]
+
+
+def _overlay_base(base: str | os.PathLike, log: Callable[[str], None]) -> Path:
+    """The pack to lay metadata over: ``base``, or, when ``base`` already holds metadata (an earlier overlay, such as
+    ``current``), the pack that overlay lies over, found beside it or among the local packs."""
+    first = find_pack(base)
+    m = read_manifest(first)
+    if not holds_metadata(m):
+        return first
+    label = m.get("name") or str(base)
+    rec = (m.get("base") or {}).get("name")
+    if not rec:
+        raise PackError(f"{label} already holds adopter metadata and records no base pack (`pack build --metadata` "
+                        "made it): lay your data over the pack built without --metadata")
+    beside = first.resolve().parent / rec
+    if (beside / "manifest.json").is_file():
+        found = beside
+    else:
+        try:
+            found = find_pack(rec)
+        except PackError:
+            raise PackError(f"{label} already holds adopter metadata; it lies over {rec}, which is neither beside it "
+                            f"nor among the local packs: pull or rebuild {rec}, or name a base pack") from None
+    if holds_metadata(read_manifest(found)):
+        raise PackError(f"{rec}: the base pack {label} records holds adopter metadata itself")
+    log(f"{label} already holds adopter metadata: laying the new data over its base pack, {rec}")
+    return found
+
+
+def _overlay_digest(base_manifest_sha256: str, metadata_sha256: str, metadata_as_of: str | None,
+                    metadata_name: str | None) -> str:
+    """What names an overlay: the base pack (its manifest lists every file's checksum), the metadata file and the
+    options that change the pack."""
+    payload = {"base": base_manifest_sha256, "metadata": metadata_sha256, "metadata_as_of": metadata_as_of,
+               "metadata_name": metadata_name}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _same_overlay(pack_dir: Path, digest: str) -> bool:
+    try:
+        m = read_manifest(pack_dir, check_format=False)
+    except PackError:
+        return False
+    return m.get("overlay_digest") == digest and not verify(pack_dir)
+
+
+def build_overlay(base: str | os.PathLike, metadata: str | os.PathLike, *, metadata_as_of: str | None = None,
+                  metadata_name: str | None = None, name: str | None = None, out_dir: str | os.PathLike | None = None,
+                  count_on: str | None = None, log: Callable[[str], None] = lambda s: None) -> Overlay:
+    """An adopter's metadata (docs/metadata-source.md) laid over a built pack, without ViLeOn's or vbpl.vn's sources:
+    the tables and manifest are those ``pack build --metadata`` gives from the sources ``base`` was built from, plus
+    the base's name and manifest checksum. A ``base`` that already holds metadata (``current``, an earlier overlay)
+    stands for the pack it lies over: each export replaces the previous one, it never stacks on it.
+
+    The pack is named ``<base>+meta-<digest>`` (the digest covers the base, the file and the options) and written
+    beside the base unless ``out_dir`` says otherwise; it is built aside and renamed into place, and the same inputs
+    find the pack they made before and keep it (``reused``). A bad row fails the whole file (PackError with the row
+    numbers), so a broken export never becomes a pack."""
+    from vn_legal_validity import __version__, freshness
+    from vn_legal_validity.dates import DateError
+
+    metadata = Path(metadata)
+    if not metadata.is_file():
+        raise PackError(f"{metadata}: metadata file not found")
+    try:
+        as_of = _meta_date(metadata_as_of)
+    except DateError as e:
+        raise PackError(f"--metadata-as-of: {e}") from None
+    base_dir = _overlay_base(base, log)
+    if problems := verify(base_dir):
+        raise PackError(f"{base_dir.name}: " + "; ".join(problems))
+    base_m = read_manifest(base_dir)
+    base_sha = sha256_file(base_dir / "manifest.json")
+    file_sha = sha256_file(metadata)
+    digest = _overlay_digest(base_sha, file_sha, as_of, metadata_name)
+    name = name or f"{base_m['name']}+meta-{digest[:7]}"
+    root = Path(out_dir) if out_dir is not None else base_dir.resolve().parent
+    target = root / name
+    if target.exists() or target.is_symlink():
+        if _same_overlay(target, digest):
+            log(f"{name}: already built from this base and this file: kept as it is")
+            stats = read_manifest(target).get("stats", {}).get("metadata") or {}
+            return Overlay(target, base_dir.resolve(), base_m["name"], True, stats)
+        raise PackError(f"{target} exists and is not this overlay: remove it, or pass --name")
+    root.mkdir(parents=True, exist_ok=True)
+    _clean_staging(root)
+    staging = root / f"{OVERLAY_STAGING}-{os.getpid()}-{secrets.token_hex(4)}"
+    out = staging / name
+    out.mkdir(parents=True)
+    try:
+        docs = read_table(base_dir, "documents")
+        if missing := [c for c in DOC_COLUMNS if c not in docs.columns]:
+            raise PackError(f"{base_m['name']}: its documents table lacks {', '.join(missing)}: rebuild it with "
+                            "this version")
+        events = read_table(base_dir, "events").select(EVENT_COLUMNS)
+        docs, events, meta_stats = _apply_metadata(docs.select(DOC_COLUMNS), events, metadata, metadata_as_of, log)
+        docs.write_parquet(out / "documents.parquet")
+        events.select(EVENT_COLUMNS).write_parquet(out / "events.parquet")
+        shutil.copyfile(base_dir / "articles.parquet", out / "articles.parquet")
+        snapshots = {**(base_m.get("snapshots") or {}), "metadata": meta_stats["as_of"]}
+        fused = f"{base_m.get('default_profile') or 'vileon'}+metadata"
+        manifest: dict[str, Any] = {
+            "name": name, "format_version": FORMAT_VERSION_METADATA, "builder_version": __version__,
+            "built_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            "profiles": ["vileon", fused], "default_profile": fused, "snapshots": snapshots,
+            "freshness": freshness.compute(docs, events, snapshots,
+                                           metadata_documents=int(docs["meta_id"].is_not_null().sum())),
+            "evidence_included": bool(base_m.get("evidence_included")),
+            "sources": [*(base_m.get("sources") or []), _metadata_source(metadata, metadata_name, meta_stats, file_sha)],
+            "files": {f: sha256_file(out / f) for f in FILES},
+            "stats": {**(base_m.get("stats") or {}), "metadata": meta_stats},
+            "relationship_kinds": base_m.get("relationship_kinds") or [], "drift": base_m.get("drift"),
+            "notice": base_m.get("notice"),
+            "base": {"name": base_m["name"], "manifest_sha256": base_sha}, "overlay_digest": digest,
+        }
+        (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+        _add_counts(out, manifest, count_on, log)
+        try:
+            os.replace(out, target)
+        except OSError:
+            if not _same_overlay(target, digest):       # another run made it meanwhile: it must be this overlay
+                raise PackError(f"{target} appeared while building and is not this overlay") from None
+            return Overlay(target, base_dir.resolve(), base_m["name"], True, meta_stats)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return Overlay(target, base_dir.resolve(), base_m["name"], False, meta_stats)
+
+
+def overlay_pack(base: str | os.PathLike, metadata: str | os.PathLike, **options: Any) -> Path:
+    """:func:`build_overlay`, returning the pack's directory."""
+    return build_overlay(base, metadata, **options).path
+
+
+# ----------------------------------------------------------------------------------------------- activation
+CURRENT = "current"     # the link to the pack in use, beside the packs: `serve --pack current --watch` follows it
+
+
+def current_link(directory: str | os.PathLike | None = None) -> Path:
+    """``directory``/current (default: the packs directory); PackError when something there is not a link."""
+    link = Path(directory if directory is not None else packs_dir()) / CURRENT
+    if link.exists() and not link.is_symlink():
+        raise PackError(f"{link} is not a link: move it away, so that `current` can point at a pack")
+    return link
+
+
+def active_pack(directory: str | os.PathLike | None = None) -> Path | None:
+    """The pack ``current`` points to in ``directory`` (default: the packs directory), resolved; None when there is
+    no such link or it points at no pack."""
+    link = Path(directory if directory is not None else packs_dir()) / CURRENT
+    if not link.is_symlink():
+        return None
+    target = link.resolve()
+    return target if (target / "manifest.json").is_file() else None
+
+
+def activate(pack: str | os.PathLike, *, directory: str | os.PathLike | None = None) -> dict[str, Any]:
+    """Point ``current`` at ``pack`` after verifying its checksums: a new link renamed over the old one, so a reader
+    sees the old pack or the new one, never neither. The link holds the pack's name only (relative), so it resolves
+    wherever the directory is mounted; it lives in the pack's own directory. Returns the link, the active pack and
+    the previous one (None at the first activation). Rolling back is activating the previous pack."""
+    pack_dir = find_pack(pack).resolve()
+    if problems := verify(pack_dir):
+        raise PackError(f"{pack_dir.name}: " + "; ".join(problems))
+    read_manifest(pack_dir)                     # a format this build cannot read is refused here
+    where = Path(directory).resolve() if directory is not None else pack_dir.parent
+    if pack_dir.parent != where:
+        raise PackError(f"{pack_dir.name} is not in {where}: `current` points at a pack in its own directory")
+    link = current_link(where)
+    previous = active_pack(where)
+    tmp = where / f".{CURRENT}-{os.getpid()}-{secrets.token_hex(4)}"
+    os.symlink(pack_dir.name, tmp)
+    try:
+        os.replace(tmp, link)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    return {"current": str(link), "active": pack_dir.name, "previous": previous.name if previous else None}
+
+
+def prune_overlays(directory: str | os.PathLike, base_name: str, keep: int,
+                   protect: Iterable[str | None] = ()) -> list[str]:
+    """Delete the overlays of ``base_name`` in ``directory`` beyond the ``keep`` newest (by build time). Never one
+    named in ``protect`` (the active and the previous pack), never a pack without a recorded base, never a link.
+    Returns the names deleted."""
+    if keep < 1:
+        raise ValueError("keep at least one overlay")
+    spared = {p for p in protect if p}
+    found = []
+    for d in Path(directory).iterdir():
+        if d.is_symlink() or not d.is_dir() or d.name.startswith("."):
+            continue
+        try:
+            m = read_manifest(d, check_format=False)
+        except PackError:
+            continue
+        if (m.get("base") or {}).get("name") == base_name and m.get("name") == d.name:
+            found.append((m.get("built_at") or "", d.name, d))
+    removed = []
+    for i, (_, name, d) in enumerate(sorted(found, reverse=True)):
+        if i >= keep and name not in spared:
+            shutil.rmtree(d)
+            removed.append(name)
+    return removed
 
 
 # ----------------------------------------------------------------------------------------------- diff
@@ -752,6 +1020,14 @@ def _write_csv(path: Path, header: list[str], rows: list[list[Any]]) -> None:
         w.writerows(rows)
 
 
+def _metadata_ids(pack_dir: Path) -> set[str] | None:
+    """The documents a pack's adopter metadata speaks about; None when the pack holds no metadata."""
+    if "meta_status" not in pl.read_parquet_schema(Path(pack_dir) / "documents.parquet"):
+        return None
+    df = read_table(pack_dir, "documents", ["doc_id", "meta_status"])
+    return set(df.filter(pl.col("meta_status").is_not_null())["doc_id"].to_list())
+
+
 def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examples: int = 50,
                id_map_path: Path | None = None, changed_ids_path: Path | None = None) -> dict[str, Any]:
     """What a rebuilt pack changes, to review before rollout: documents and events added or removed, state flips on
@@ -780,7 +1056,10 @@ def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examp
 
     def states(p: Path) -> tuple[str, str, dict[str, str]]:
         idx = ValidityIndex.load(p)
-        return idx.name, idx.profile, {d: idx.doc_state(d, on) for d in idx.docs}
+        out = idx.name, idx.profile, {d: idx.doc_state(d, on) for d in idx.docs}
+        del idx
+        gc.collect()        # one index in memory at a time
+        return out
 
     n_old, n_new = numbers(old_dir), numbers(new_dir)
     e_old, e_new = events(old_dir), events(new_dir)
@@ -796,6 +1075,7 @@ def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examp
     def by_kind(evs: set[tuple]) -> dict[str, int]:
         return dict(Counter(f"{e[0]}:{e[1]}" for e in evs).most_common())
 
+    meta_old = _metadata_ids(old_dir)
     conflicts_old = sum(1 for s in s_old.values() if s == "conflict")
     conflicts_new = sum(1 for s in s_new.values() if s == "conflict")
     result: dict[str, Any] = {
@@ -815,6 +1095,9 @@ def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examp
         "ids": {"same_id": methods.get("same_id", 0), "remapped": len(pairs) - methods.get("same_id", 0),
                 "by_method": dict(methods.most_common()), "added": len(added), "removed": len(removed)},
     }
+    if meta_old is not None:        # the old pack holds an adopter's metadata: how much of it changes state
+        result["states"]["metadata_documents"] = len(meta_old)
+        result["states"]["metadata_changed"] = sum(1 for o, _ in changed if o in meta_old)
     files: dict[str, str] = {}
     if id_map_path is not None:
         rows = [[o, nid, m] for o, (nid, m) in sorted(ids["map"].items())]
@@ -869,11 +1152,13 @@ def _known_answers(idx: Any, on: str) -> list[tuple[str, bool, str]]:
 
 
 def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_flip_share: float = MAX_FLIP_SHARE,
-               max_new_conflicts: int | None = None, max_removed_share: float = MAX_REMOVED_SHARE) -> dict[str, Any]:
+               max_new_conflicts: int | None = None, max_removed_share: float = MAX_REMOVED_SHARE,
+               max_metadata_flip_share: float | None = None) -> dict[str, Any]:
     """Whether ``new`` may replace ``old`` (E4): its format and checksums, no blocking drift, every profile loads,
     the known answers hold, and the change against ``old`` stays within bounds (state flips, new conflicts, removed
-    documents). A failed check needs a person: review ``pack diff`` and the drift, then publish by hand or fix the
-    inputs. Older data than ``old`` is a warning, not a failure."""
+    documents, and with ``max_metadata_flip_share`` the share of the documents ``old``'s adopter metadata covers
+    that change state). A failed check needs a person: review ``pack diff`` and the drift, then publish by hand or
+    fix the inputs. Older data than ``old`` is a warning, not a failure."""
     from vn_legal_validity.dates import as_date
     from vn_legal_validity.index import ValidityIndex
 
@@ -908,6 +1193,7 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
                 for name, ok, detail in _known_answers(idx, on):
                     add(name, ok, detail)
             del idx
+            gc.collect()
         d = diff_packs(old, new_dir, on=on, examples=10)
         compared = d["states"]["compared"] or 1
         share = d["states"]["changed"] / compared
@@ -922,18 +1208,52 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
         add("removed documents", removed_share <= max_removed_share,
             f"{d['documents']['removed']:,} of {d['old']['documents']:,} ({removed_share:.2%}; at most "
             f"{max_removed_share:.0%})")
+        if max_metadata_flip_share is not None and "metadata_documents" in d["states"]:
+            n_meta, k_meta = d["states"]["metadata_documents"], d["states"]["metadata_changed"]
+            meta_share = k_meta / (n_meta or 1)
+            add(METADATA_FLIP_CHECK, meta_share <= max_metadata_flip_share,
+                f"{k_meta:,} of the {n_meta:,} documents your data covers ({meta_share:.1%}; at most "
+                f"{max_metadata_flip_share:.0%})")
         snaps_old = read_manifest(find_pack(old), check_format=False).get("snapshots", {})
         for src, day in m_new.get("snapshots", {}).items():
             if snaps_old.get(src) and day < snaps_old[src]:
                 warnings.append(f"{src} data as of {day} is older than the current pack's {snaps_old[src]}")
         summary = {k: d[k] for k in ("old", "new", "documents", "events", "conflicts", "ids")}
-        summary["states"] = {k: d["states"][k] for k in ("compared", "changed", "flips")}
+        summary["states"] = {k: d["states"][k] for k in ("compared", "changed", "flips", "metadata_documents",
+                                                         "metadata_changed") if k in d["states"]}
     else:
         summary = None
     drift_counts = ({"blocking": len(drift["blocking"]), "warnings": len(drift["warnings"])}
                     if isinstance(drift, dict) else None)
     return {"passed": all(c["passed"] for c in checks), "on": on, "new": m_new.get("name"), "checks": checks,
             "warnings": warnings, "drift": drift_counts, "diff": summary}
+
+
+# `pack overlay --activate`: an adopter's refresh becomes `current` by itself only when it looks routine. The
+# thresholds are auto-promotion's, plus the share of the documents the adopter's data covers that change state: a
+# broken export (every row "ended", a shifted column) changes most of them, a day's crawl very few.
+METADATA_FLIP_CHECK = "your data's documents"
+ACTIVATE_MAX_METADATA_FLIP_SHARE = 0.10
+CHANGE_CHECKS = ("state flips", "new conflicts", "removed documents", METADATA_FLIP_CHECK)
+
+
+def activation_gate(old: str | Path, new: str | Path, *, enforce_change: bool, on: str | None = None,
+                    max_flip_share: float = AUTO_MAX_FLIP_SHARE, max_new_conflicts: int = AUTO_MAX_NEW_CONFLICTS,
+                    max_removed_share: float = AUTO_MAX_REMOVED_SHARE,
+                    max_metadata_flip_share: float = ACTIVATE_MAX_METADATA_FLIP_SHARE) -> dict[str, Any]:
+    """Whether an overlay may become ``current`` (``pack overlay --activate``): :func:`gate_packs` against the pack in
+    use with a routine refresh's thresholds. ``enforce_change`` False (the first activation: none of the adopter's
+    data is live yet, so its whole effect shows as change) keeps the change checks as information and requires the
+    integrity checks only: format, checksums, drift, every profile loads, the known answers hold."""
+    report = gate_packs(old, new, on=on, max_flip_share=max_flip_share, max_new_conflicts=max_new_conflicts,
+                        max_removed_share=max_removed_share, max_metadata_flip_share=max_metadata_flip_share)
+    if not enforce_change:
+        for c in report["checks"]:
+            if c["check"] in CHANGE_CHECKS:
+                c["enforced"] = False
+        report["passed"] = all(c["passed"] for c in report["checks"] if c.get("enforced", True))
+    report["change_enforced"] = enforce_change
+    return report
 
 
 def auto_promotion_problems(gate: Any, *, name: str, max_flip_share: float = AUTO_MAX_FLIP_SHARE,
@@ -978,7 +1298,8 @@ def auto_promotion_problems(gate: Any, *, name: str, max_flip_share: float = AUT
 def gate_text(g: dict[str, Any]) -> str:
     """:func:`gate_packs` for a terminal."""
     lines = [f"gate for {g['new']} on {g['on']}: {'PASSED' if g['passed'] else 'FAILED'}"]
-    lines += [f"  {'PASS' if c['passed'] else 'FAIL'}  {c['check']}: {c['detail']}" for c in g["checks"]]
+    lines += [f"  {('PASS' if c['passed'] else 'FAIL') if c.get('enforced', True) else 'INFO'}  {c['check']}: "
+              f"{c['detail']}" for c in g["checks"]]
     lines += [f"  WARN  {w}" for w in g["warnings"]]
     return "\n".join(lines) + "\n"
 
@@ -994,6 +1315,8 @@ def diff_markdown(d: dict[str, Any]) -> str:
              f"- Conflicts: {d['conflicts']['old']:,} → {d['conflicts']['new']:,} ({d['conflicts']['delta']:+,})",
              f"- Ids: {d['ids']['same_id']:,} kept, {d['ids']['remapped']:,} remapped"
              + (f", {d['ids']['to_refresh']:,} to refresh downstream" if "to_refresh" in d["ids"] else ""),
+             *([f"- Your data: {d['states']['metadata_changed']:,} of the {d['states']['metadata_documents']:,} "
+                "documents it covers change state"] if "metadata_documents" in d["states"] else []),
              "", f"## State changes ({d['states']['changed']:,} of {d['states']['compared']:,} documents)", "",
              "| Change | Documents |", "|---|---|"]
     lines += [f"| {k.replace('→', ' → ')} | {v:,} |" for k, v in d["states"]["flips"].items()]

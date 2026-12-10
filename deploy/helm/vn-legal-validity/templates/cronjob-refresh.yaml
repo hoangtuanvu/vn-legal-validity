@@ -1,0 +1,82 @@
+{{- if .Values.refresh.enabled }}
+{{- if or .Values.pack.pull.enabled (not .Values.pack.existingClaim) }}
+{{- fail "refresh: needs the shared pack volume (pack.existingClaim), not pack.pull (an emptyDir per pod)" }}
+{{- end }}
+{{- if not .Values.refresh.metadataClaim }}
+{{- fail "refresh: set refresh.metadataClaim (a PVC holding your export)" }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "vn-legal-validity.fullname" . }}-refresh
+  labels:
+    {{- include "vn-legal-validity.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.refresh.schedule | quote }}
+  {{- with .Values.refresh.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0             # exit 4 (a person decides) and a bad export are not retried
+      template:
+        metadata:
+          labels:
+            {{- include "vn-legal-validity.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: refresh
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: refresh
+              image: {{ include "vn-legal-validity.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["vn-legal-validity"]
+              args:
+                - pack
+                - overlay
+                - {{ .Values.refresh.base | quote }}
+                - --metadata
+                - {{ printf "/exports/%s" .Values.refresh.metadataFile | quote }}
+                - --out
+                - {{ .Values.pack.mountPath | quote }}
+                - --activate
+                - --keep
+                - {{ .Values.refresh.keep | quote }}
+                {{- range .Values.refresh.extraArgs }}
+                - {{ . | quote }}
+                {{- end }}
+              env:
+                - name: VN_LEGAL_VALIDITY_PACKS
+                  value: {{ .Values.pack.mountPath | quote }}
+              resources:
+                {{- toYaml .Values.refresh.resources | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              volumeMounts:
+                - name: pack
+                  mountPath: {{ .Values.pack.mountPath }}
+                - name: exports
+                  mountPath: /exports
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: pack
+              persistentVolumeClaim:
+                claimName: {{ .Values.pack.existingClaim }}
+            - name: exports
+              persistentVolumeClaim:
+                claimName: {{ .Values.refresh.metadataClaim }}
+                readOnly: true
+            - name: tmp
+              emptyDir: {}
+{{- end }}

@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOKS = sorted((ROOT / "notebooks").glob("*.ipynb"))
 EXPECTED = ["00_quickstart", "01_validity_aware_retrieval", "02_citation_guard", "03_coverage_and_conflicts",
-            "04_agent_middleware", "05_service", "06_freshness"]
+            "04_agent_middleware", "05_service", "06_freshness", "07_your_own_data"]
 # never in a committed output: local paths, tokens, tracebacks
 FORBIDDEN = re.compile(r"/Users/|/home/|/private/|/var/folders/|[A-Za-z]:\\\\|Bearer [A-Za-z0-9_-]{8,}|PRIVATE-TOKEN"
                        r"|nvapi-|Traceback")
@@ -31,7 +31,7 @@ def _text_of(output: dict) -> str:
     return "\n".join("".join(data[k]) if isinstance(data[k], list) else str(data[k]) for k in TEXT_KINDS if k in data)
 
 
-def test_the_seven_notebooks_are_there() -> None:
+def test_the_eight_notebooks_are_there() -> None:
     assert [p.stem for p in NOTEBOOKS] == EXPECTED
 
 
@@ -59,3 +59,14 @@ def test_notebook_runs_against_the_synthetic_pack(path: Path, fused_pack: Path, 
     nb = nbformat.read(path, as_version=4)
     nbclient.NotebookClient(nb, timeout=600, kernel_name="python3", record_timing=False,
                             resources={"metadata": {"path": str(path.parent)}}).execute()
+
+
+def test_notebook_07_shows_no_real_document_with_an_invented_status() -> None:
+    """07's exports invent statuses for real documents: those may show as counts only. Every document number in its
+    sources and saved outputs is a synthetic one (951-953/2026, numbers that exist in no source)."""
+    nb = json.loads((ROOT / "notebooks" / "07_your_own_data.ipynb").read_text(encoding="utf-8"))
+    texts = ["".join(c["source"]) for c in nb["cells"]]
+    texts += [_text_of(o) for c in nb["cells"] for o in c.get("outputs", [])]
+    texts += ["".join(o.get("text", "")) for c in nb["cells"] for o in c.get("outputs", []) if o.get("name") == "stderr"]
+    numbers = {m.group(0) for t in texts for m in re.finditer(r"\d{1,5}[a-z]?/(?:\d{4}/)?[A-ZĐ][\w-]*", t)}
+    assert numbers and all(re.match(r"95[1-3]/2026/", n) for n in numbers), sorted(numbers)

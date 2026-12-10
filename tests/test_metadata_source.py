@@ -160,3 +160,16 @@ def test_bad_rows_are_reported(inputs, tmp_path) -> None:
     with pytest.raises(PackError, match="as_of"):
         build_pack(vileon_dir=kg, vbpl_dir=vb, vbpl_revision="s", out_dir=tmp_path / "packs2",
                    metadata=_write(ROWS[:2], tmp_path / "noasof.csv"))
+
+
+def test_a_build_name_covers_the_metadata_options(inputs, tmp_path) -> None:
+    kg, vb = inputs
+    meta = _write(ROWS[:4], tmp_path / "m.csv")
+
+    def name(**options) -> str:
+        return build_pack(vileon_dir=kg, vbpl_dir=vb, vbpl_revision="s", metadata=meta, out_dir=tmp_path / "packs",
+                          count_on=ON, **options).name
+
+    first = name(metadata_as_of="2026-12-01")
+    assert name(metadata_as_of="1/12/2026") == first                     # the same date, written another way
+    assert len({first, name(metadata_as_of="2026-12-02"), name(metadata_as_of="2026-12-01", metadata_name="crawl")}) == 3

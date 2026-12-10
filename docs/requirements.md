@@ -14,6 +14,7 @@ on disk), an 18.7 MiB archive. `doctor` and the service scale the pack-dependent
 | **REST service** (`serve`, container) | memory limit 448 MiB (the smallest that loads and serves); 0.5 CPU (loads in ~4 s, p99 of tens of ms under concurrency) | memory request 512 MiB, limit 1 GiB (a hot reload needs ≥ 768 MiB); 1 CPU; more replicas for more throughput |
 | **MCP service** (`mcp --http`) | as REST: ready in 2.2 s, ~322 MiB settled, 456 MiB peak at a 512 MiB limit | as REST |
 | **REST + MCP in one pod** (the Helm chart's MCP sidecar) | each container loads its own pack: twice the above | twice the above |
+| **Refresh with an adopter's data** (`pack overlay --activate`: a cron job or the chart's `refresh` CronJob; measured 2026-12-10) | memory limit 1 GiB (~850 MiB peak, ~8 s per run; 768 MiB is killed); ~20 MiB of disk per overlay | request 1 GiB, limit 1.5 GiB |
 
 Change packs in a container with a **rolling update** (new pods) unless the limit is ≥ 768 MiB: a hot reload holds two
 packs for a moment. Since 0.2.0 the service refuses a hot reload that would not fit (the reload returns an error and the

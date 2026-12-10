@@ -184,3 +184,21 @@ def test_release_memory_never_fails() -> None:
     from vn_legal_validity.service import release_memory
 
     release_memory()                                      # glibc: malloc_trim; elsewhere a no-op
+
+
+def test_logs_go_to_the_stdout_of_the_moment(monkeypatch) -> None:
+    """A stdout replaced after logging was configured (a test's capture, a notebook) is where records go; a closed
+    earlier one is never written to."""
+    import io
+    import logging
+
+    from vn_legal_validity.service import configure_logging
+
+    first, second = io.StringIO(), io.StringIO()
+    monkeypatch.setattr("sys.stdout", first)
+    configure_logging("info", "text")
+    logging.getLogger("vn_legal_validity.service").info("one")
+    first.close()
+    monkeypatch.setattr("sys.stdout", second)
+    logging.getLogger("vn_legal_validity.service").info("two")
+    assert "two" in second.getvalue()

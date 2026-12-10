@@ -1,4 +1,5 @@
-"""vn-legal-validity pack build | info | diff | gate | upstream | pull | publish | promote | channels | verify."""
+"""vn-legal-validity pack build | overlay | activate | info | diff | gate | upstream | pull | publish | promote |
+channels | verify."""
 
 from __future__ import annotations
 
@@ -11,19 +12,29 @@ from vn_legal_validity import freshness
 from vn_legal_validity.commands._index import dump
 from vn_legal_validity.dates import DateError
 from vn_legal_validity.pack import (
+    ACTIVATE_MAX_METADATA_FLIP_SHARE,
     AUTO_MAX_FLIP_SHARE,
     AUTO_MAX_NEW_CONFLICTS,
     AUTO_MAX_REMOVED_SHARE,
     VBPL_AS_OF,
     VILEON_AS_OF,
+    Overlay,
     PackError,
+    activate,
+    activation_gate,
+    active_pack,
     auto_promotion_problems,
+    build_overlay,
     build_pack,
+    current_link,
     diff_markdown,
     diff_packs,
     find_pack,
     gate_packs,
     gate_text,
+    holds_metadata,
+    packs_dir,
+    prune_overlays,
     read_manifest,
     read_release,
     verify,
@@ -53,6 +64,36 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
                    "JSON Lines; docs/metadata-source.md): a third source, kept with the adopter")
     b.add_argument("--metadata-as-of", metavar="DATE", help="snapshot date of the metadata rows without an as_of")
     b.add_argument("--metadata-name", help="how the manifest names that source (default: the file name)")
+    o = sub.add_parser("overlay", help="lay your own validity metadata over a built pack (no ViLeOn or vbpl.vn "
+                       "sources needed); with --activate, gate it and point `current` at it (docs/adopter-guide.vi.md)")
+    o.add_argument("base", help="the pack to lay it over (path or name; `current` stands for the pack it lies over)")
+    o.add_argument("--metadata", type=Path, required=True, metavar="FILE", help="your validity metadata: CSV, Parquet "
+                   "or JSON Lines, the whole status table each time (docs/metadata-source.md)")
+    o.add_argument("--metadata-as-of", metavar="DATE", help="snapshot date of the rows without an as_of (e.g. the "
+                   "export's date)")
+    o.add_argument("--metadata-name", help="how the manifest names that source (default: the file name)")
+    o.add_argument("--name", help="pack name (default: <base>+meta-<digest of the base, the file and the options>)")
+    o.add_argument("--out", type=Path, metavar="DIR", help="where to write it (default: beside the base pack)")
+    o.add_argument("--count-on", help="date of the per-state counts in the manifest (default: today)")
+    o.add_argument("--activate", action="store_true", help="gate it against the pack `current` points to and, when "
+                   "the change looks routine, point `current` at it; otherwise exit 4 and change nothing (the first "
+                   "activation checks integrity only)")
+    o.add_argument("--keep", type=int, metavar="N", help="with --activate: delete this base's older overlays beyond "
+                   "the N newest (never the active one, the previous one or a base pack)")
+    o.add_argument("--on", help="date of the gate's state comparison (default: today)")
+    o.add_argument("--max-flip-share", type=float, default=AUTO_MAX_FLIP_SHARE,
+                   help="most documents that may change state, as a share of all (default %(default)s)")
+    o.add_argument("--max-metadata-flip-share", type=float, default=ACTIVATE_MAX_METADATA_FLIP_SHARE,
+                   help="most of the documents your data covers that may change state (default %(default)s)")
+    o.add_argument("--max-new-conflicts", type=int, default=AUTO_MAX_NEW_CONFLICTS,
+                   help="most new conflicts (default %(default)s)")
+    o.add_argument("--max-removed-share", type=float, default=AUTO_MAX_REMOVED_SHARE,
+                   help="most documents that may disappear, as a share (default %(default)s: any removal needs a person)")
+    o.add_argument("--json", action="store_true", help="one JSON report on standard output")
+    a = sub.add_parser("activate", help="point `current` at a pack, its checksums verified (after reviewing a refused "
+                       "overlay, or to roll back)")
+    a.add_argument("pack", help="path or name")
+    a.add_argument("--json", action="store_true")
     df = sub.add_parser("diff", help="what a rebuilt pack changes: documents, events, state flips, conflicts")
     df.add_argument("old", help="the pack in use (path or name)")
     df.add_argument("new", help="the rebuilt pack (path or name)")
@@ -88,6 +129,10 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
 def run(args: argparse.Namespace, name: str) -> int:
     if args.action in _DISTRIBUTION:
         return _run_distribution(args)
+    if args.action == "overlay":
+        return _run_overlay(args)
+    if args.action == "activate":
+        return _run_activate(args)
     try:
         if args.action == "upstream":
             return _run_upstream(args)
@@ -161,6 +206,112 @@ def run(args: argparse.Namespace, name: str) -> int:
             print(f"    warning  {line}")
     print(f"  evidence included: {m.get('evidence_included')}; checksums: {'ok' if not problems else '; '.join(problems)}")
     return 0 if not problems else 1
+
+
+# ------------------------------------------------------------------------------------------ overlay / activate
+def _ref(pack_dir: Path) -> str:
+    """How to name a pack in a command to copy: its name when it sits in the packs directory, else its path."""
+    return pack_dir.name if pack_dir.resolve().parent == packs_dir().resolve() else str(pack_dir)
+
+
+def _metadata_line(stats: dict[str, Any]) -> str:
+    return (f"{stats.get('rows_used', 0):,} rows used, {stats.get('matched', 0):,} matched to the pack's documents, "
+            f"{stats.get('metadata_only_documents', 0):,} new documents, {stats.get('successor_events', 0):,} "
+            "replacements"
+            + (f"; {stats['rows_without_number']:,} rows without a number skipped" if stats.get("rows_without_number")
+               else ""))
+
+
+def _change_line(report: dict[str, Any], against: str) -> str | None:
+    d = report.get("diff")
+    if not d:
+        return None
+    st = d["states"]
+    flips = ", ".join(f"{k} {v:,}" for k, v in list(st["flips"].items())[:4])
+    mine = (f"; of the documents your data covers: {st['metadata_changed']:,} of {st['metadata_documents']:,}"
+            if "metadata_documents" in st else "")
+    return (f"change    vs {against} on {report['on']}: {st['changed']:,} documents change state"
+            + (f" ({flips})" if flips else "")
+            + f"; conflicts {d['conflicts']['delta']:+,}; documents +{d['documents']['added']:,} "
+            f"-{d['documents']['removed']:,}{mine}")
+
+
+def _run_overlay(args: argparse.Namespace) -> int:
+    """0 built (and activated, with --activate); 1 failed (a bad export, a missing base); 2 a usage error; 4 built but
+    not activated: the change does not look routine, a person decides (`pack diff`, then `pack activate`)."""
+    if args.keep is not None and (not args.activate or args.keep < 1):
+        print("vn-legal-validity pack overlay: --keep N needs --activate and N >= 1", file=sys.stderr)
+        return 2
+    try:
+        ov = build_overlay(args.base, args.metadata, metadata_as_of=args.metadata_as_of,
+                           metadata_name=args.metadata_name, name=args.name, out_dir=args.out,
+                           count_on=args.count_on, log=lambda s: print(s, file=sys.stderr))
+        report: dict[str, Any] = {"pack": ov.path.name, "path": str(ov.path), "base": ov.base_name,
+                                  "reused": ov.reused, "metadata": ov.stats}
+        lines = [f"pack      {ov.path.name}" + ("  (built before from this base and file: kept)" if ov.reused else ""),
+                 f"base      {ov.base_name}", f"your data {_metadata_line(ov.stats)}"]
+        code = _activate_overlay(args, ov, report, lines) if args.activate else 0
+    except (PackError, DateError) as e:
+        print(f"vn-legal-validity pack overlay: {e}", file=sys.stderr)
+        return 1
+    print(dump(report) if args.json else "\n".join(lines))
+    return code
+
+
+def _activate_overlay(args: argparse.Namespace, ov: Overlay, report: dict[str, Any], lines: list[str]) -> int:
+    where = ov.path.parent
+    current_link(where)                          # something there that is not a link: refuse before any work
+    previous = active_pack(where)
+    if previous is not None and previous == ov.path.resolve():
+        report["activation"] = {"activated": False, "already_active": True, "active": ov.path.name}
+        lines.append(f"current   {ov.path.name} (already)")
+        return 0
+    enforce = previous is not None and holds_metadata(read_manifest(previous, check_format=False))
+    old = previous if previous is not None else ov.base
+    gate = activation_gate(old, ov.path, enforce_change=enforce, on=args.on, max_flip_share=args.max_flip_share,
+                           max_new_conflicts=args.max_new_conflicts, max_removed_share=args.max_removed_share,
+                           max_metadata_flip_share=args.max_metadata_flip_share)
+    report["gate"] = gate
+    if change := _change_line(gate, old.name):
+        lines.append(change)
+    if not gate["passed"]:
+        report["activation"] = {"activated": False, "active": previous.name if previous else None}
+        lines.append("gate      NOT ACTIVATED: the change does not look like a routine refresh; a person decides")
+        lines += [f"  FAIL  {c['check']}: {c['detail']}" for c in gate["checks"]
+                  if not c["passed"] and c.get("enforced", True)]
+        lines += [f"current   unchanged: {previous.name if previous else '(none)'}",
+                  f"review    vn-legal-validity pack diff {_ref(old)} {_ref(ov.path)}",
+                  f"then      vn-legal-validity pack activate {_ref(ov.path)}    (if the change is right)"]
+        return 4
+    lines.append("gate      passed" + ("" if enforce else " (first activation: integrity checked; the change above "
+                                                         "is shown, not limited)"))
+    act = activate(ov.path, directory=where)
+    pruned = (prune_overlays(where, ov.base_name, args.keep, protect=(act["active"], act["previous"]))
+              if args.keep else [])
+    report["activation"] = {"activated": True, **act, "pruned": pruned}
+    lines.append(f"current   -> {act['active']}" + (f"  (was {act['previous']})" if act["previous"] else ""))
+    if act["previous"]:
+        lines.append(f"rollback  vn-legal-validity pack activate {act['previous']}")
+    if pruned:
+        lines.append(f"removed   {len(pruned)} older overlay(s): {', '.join(pruned)}")
+    return 0
+
+
+def _run_activate(args: argparse.Namespace) -> int:
+    try:
+        act = activate(args.pack)
+    except PackError as e:
+        print(f"vn-legal-validity pack activate: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(dump(act))
+    elif act["previous"] == act["active"]:
+        print(f"current   {act['active']} (already)")
+    else:
+        print(f"current   -> {act['active']}" + (f"  (was {act['previous']})" if act["previous"] else ""))
+        if act["previous"]:
+            print(f"rollback  vn-legal-validity pack activate {act['previous']}")
+    return 0
 
 
 def _freshness(pack: Path, m: dict[str, Any]) -> tuple[dict[str, int], dict[str, Any] | None]:

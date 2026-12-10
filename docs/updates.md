@@ -10,7 +10,7 @@ approves, and how to roll back.
 |---|---|---|---|
 | ViLeOn knowledge graph | ViLeOn's author | release tags on github.com/tmquan/ViLeOn | the built KG of each release as a downloadable archive (section 8) |
 | vbpl.vn metadata (Hugging Face mirror `th1nhng0/vietnamese-legal-documents`) | the dataset's maintainer | new dataset revisions | nothing: revisions are public |
-| An adopter's own crawl (`pack build --metadata`, docs/metadata-source.md) | the adopter | the adopter's export | the adopter builds its own packs; they are never published |
+| An adopter's own crawl (`pack overlay --activate`, docs/adopter-guide.vi.md) | the adopter | the adopter's export | the adopter lays each export over the base pack itself; those packs are never published |
 
 ## 2. The pipeline
 
@@ -105,6 +105,11 @@ To adopt the value:
   reload briefly holds two packs (docs/production.md §7).
 - **In process** (the library or the agent middleware inside an application): run `vn-legal-validity pack pull --channel
   stable` at start-up and load the result. Restart, or load a new `ValidityIndex`, on the application's own schedule.
+- **An adopter's own data** ([adopter-guide.vi.md](adopter-guide.vi.md)): after each export, `pack overlay <base>
+  --metadata <file> --activate --keep N` (a cron job, or the Helm chart's `refresh` CronJob) lays it over the base pack,
+  gates the change with a routine refresh's thresholds and moves `current`; services started with `--pack current
+  --watch` reload by themselves. Exit 4 means a person reviews; a new base pack (an upstream release) is picked up by
+  naming it as the base of the next run.
 
 ## 6. Refreshing downstream: `changed-ids.csv`
 
