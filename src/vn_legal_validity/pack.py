@@ -901,11 +901,12 @@ def _overlay_base(base: str | os.PathLike, log: Callable[[str], None]) -> Path:
 
 
 def _overlay_digest(base_manifest_sha256: str, metadata_sha256: str, metadata_as_of: str | None,
-                    metadata_name: str | None) -> str:
-    """What names an overlay: the base pack (its manifest lists every file's checksum), the metadata file and the
-    options that change the pack."""
+                    metadata_name: str | None, builder_version: str) -> str:
+    """What names an overlay: the base pack (its manifest lists every file's checksum), the metadata file, the
+    options that change the pack and the version that builds it (a newer version may join rows differently, so after
+    an upgrade the same export builds a new pack instead of reusing one an older version made)."""
     payload = {"base": base_manifest_sha256, "metadata": metadata_sha256, "metadata_as_of": metadata_as_of,
-               "metadata_name": metadata_name}
+               "metadata_name": metadata_name, "builder": builder_version}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -925,10 +926,10 @@ def build_overlay(base: str | os.PathLike, metadata: str | os.PathLike, *, metad
     the base's name and manifest checksum. A ``base`` that already holds metadata (``current``, an earlier overlay)
     stands for the pack it lies over: each export replaces the previous one, it never stacks on it.
 
-    The pack is named ``<base>+meta-<digest>`` (the digest covers the base, the file and the options) and written
-    beside the base unless ``out_dir`` says otherwise; it is built aside and renamed into place, and the same inputs
-    find the pack they made before and keep it (``reused``). A bad row fails the whole file (PackError with the row
-    numbers), so a broken export never becomes a pack."""
+    The pack is named ``<base>+meta-<digest>`` (the digest covers the base, the file, the options and this
+    version) and written beside the base unless ``out_dir`` says otherwise; it is built aside and renamed into
+    place, and the same inputs find the pack they made before and keep it (``reused``). A bad row fails the whole
+    file (PackError with the row numbers), so a broken export never becomes a pack."""
     from vn_legal_validity import __version__, freshness
     from vn_legal_validity.dates import DateError
 
@@ -945,7 +946,7 @@ def build_overlay(base: str | os.PathLike, metadata: str | os.PathLike, *, metad
     base_m = read_manifest(base_dir)
     base_sha = sha256_file(base_dir / "manifest.json")
     file_sha = sha256_file(metadata)
-    digest = _overlay_digest(base_sha, file_sha, as_of, metadata_name)
+    digest = _overlay_digest(base_sha, file_sha, as_of, metadata_name, __version__)
     name = name or f"{base_m['name']}+meta-{digest[:7]}"
     root = Path(out_dir) if out_dir is not None else base_dir.resolve().parent
     target = root / name

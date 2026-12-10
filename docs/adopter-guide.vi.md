@@ -175,7 +175,8 @@ Mã thoát, để đặt cảnh báo:
 | 2 | gọi lệnh sai | sửa lệnh |
 | 4 | đã build nhưng **không** kích hoạt: thay đổi bất thường | một người xem (mục 7) |
 
-Chạy lại cùng một file với cùng ngày `as_of` không tạo gói mới.
+Chạy lại cùng một file với cùng ngày `as_of` không tạo gói mới. Sau khi nâng phiên bản, lần chạy đầu build lại gói
+(phiên bản mới có thể ghép dữ liệu khác đi).
 
 ## 7. Khi lệnh trả về 4
 

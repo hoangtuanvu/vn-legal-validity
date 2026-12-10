@@ -118,6 +118,17 @@ def test_the_same_inputs_give_the_same_pack(fused_pack, own_file, tmp_path) -> N
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]        # no staging left behind
 
 
+def test_another_builder_version_builds_anew_instead_of_reusing(fused_pack, own_file, tmp_path, monkeypatch) -> None:
+    import vn_legal_validity
+
+    first = build_overlay(fused_pack, own_file, metadata_as_of="2026-12-01", out_dir=tmp_path, count_on=ON)
+    monkeypatch.setattr(vn_legal_validity, "__version__", "99.0.0")   # an upgrade may join rows differently
+    after = build_overlay(fused_pack, own_file, metadata_as_of="2026-12-01", out_dir=tmp_path, count_on=ON)
+    assert not after.reused and after.path != first.path and first.path.is_dir()
+    again = build_overlay(fused_pack, own_file, metadata_as_of="2026-12-01", out_dir=tmp_path, count_on=ON)
+    assert again.reused and again.path == after.path
+
+
 def test_a_new_export_replaces_the_previous_one_and_never_stacks(packs, tmp_path) -> None:
     base = next(packs.iterdir())
     one = _write(_rows(), tmp_path / "one.csv")

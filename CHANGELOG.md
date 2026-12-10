@@ -15,6 +15,8 @@ Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs
   province's issuer: 200 joined the wrong document before, none now; the same 200 documents with re-spelled issuers:
   200 joined before and now; 200 rows for numbers several provinces share, with the right issuer and no date: none
   joined before, 200 now, each to its own province's document.
+- An overlay's name now also covers the version that built it. After an upgrade, the same export builds a new pack
+  instead of reusing the one an older version made (with 0.3.0, a pack that could hold the wrong joins above).
 - `pack overlay` and `pack build --metadata` say how many rows the issuer kept apart (`kept apart: N issuer differs,
   M issuer missing`), with examples in the manifest (`stats.metadata.crosswalk`).
 - docs/metadata-source.md and docs/adopter-guide.vi.md: `issuer` is needed for local documents.
