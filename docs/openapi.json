@@ -1,0 +1,994 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "vn-legal-validity",
+    "description": "Validity of Vietnamese legal documents on a date: state, successors, validity badges for search hits and citation checks for answers. Deterministic; nothing here is legal advice.",
+    "version": "0.1.0.dev0"
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Healthz",
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Healthz Healthz Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pack": {
+      "get": {
+        "summary": "Pack",
+        "operationId": "pack_v1_pack_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Pack V1 Pack Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/resolve": {
+      "get": {
+        "summary": "Resolve",
+        "operationId": "resolve_v1_resolve_get",
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 300,
+              "title": "Ref"
+            }
+          },
+          {
+            "name": "issuer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Issuer"
+            }
+          },
+          {
+            "name": "on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "On"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolutionModel"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/state": {
+      "get": {
+        "summary": "State",
+        "operationId": "state_v1_state_get",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ref"
+            }
+          },
+          {
+            "name": "issuer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 300
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Issuer"
+            }
+          },
+          {
+            "name": "on",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "On"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LookupModel"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/annotate": {
+      "post": {
+        "summary": "Annotate",
+        "operationId": "annotate_v1_annotate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AnnotatedHitModel"
+                  },
+                  "type": "array",
+                  "title": "Response Annotate V1 Annotate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/check": {
+      "post": {
+        "summary": "Check",
+        "operationId": "check_v1_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CitationReportModel"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/changes": {
+      "get": {
+        "summary": "Changes",
+        "operationId": "changes_v1_changes_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EventModel"
+                  },
+                  "title": "Response Changes V1 Changes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AnnotateRequest": {
+        "properties": {
+          "hits": {
+            "items": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Hits",
+            "description": "Reference strings, or objects with vv_doc_id (a pack id) or ref/number/so_ky_hieu (+ issuer); other fields, including your own doc_id or id, title or score, are returned untouched."
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "policy": {
+            "type": "string",
+            "enum": [
+              "annotate_only",
+              "demote",
+              "filter"
+            ],
+            "title": "Policy",
+            "default": "annotate_only"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hits"
+        ],
+        "title": "AnnotateRequest"
+      },
+      "AnnotatedHitModel": {
+        "properties": {
+          "hit": {
+            "title": "Hit"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/ResolutionModel"
+          },
+          "validity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "badge": {
+            "type": "string",
+            "title": "Badge"
+          },
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hit",
+          "resolution",
+          "validity",
+          "badge",
+          "rank"
+        ],
+        "title": "AnnotatedHitModel"
+      },
+      "CheckRequest": {
+        "properties": {
+          "answer": {
+            "type": "string",
+            "maxLength": 200000,
+            "title": "Answer"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          }
+        },
+        "type": "object",
+        "required": [
+          "answer"
+        ],
+        "title": "CheckRequest"
+      },
+      "CitationCheckModel": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End"
+          },
+          "article": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Article"
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/ResolutionModel"
+          },
+          "validity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "flag": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "ended",
+              "not_issued",
+              "forthcoming",
+              "suspended",
+              "conflict",
+              "unknown",
+              "ambiguous",
+              "not_found",
+              "phantom_article",
+              "superseded_mention"
+            ],
+            "title": "Flag"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "start",
+          "end",
+          "article",
+          "resolution",
+          "validity",
+          "flag",
+          "suggestion"
+        ],
+        "title": "CitationCheckModel"
+      },
+      "CitationReportModel": {
+        "properties": {
+          "on": {
+            "type": "string",
+            "title": "On"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "stale_count": {
+            "type": "integer",
+            "title": "Stale Count"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationCheckModel"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "repair_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Prompt"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on",
+          "ok",
+          "stale_count",
+          "citations",
+          "repair_prompt"
+        ],
+        "title": "CitationReportModel"
+      },
+      "EventModel": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "acting_doc_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acting Doc Id"
+          },
+          "affected_doc_id": {
+            "type": "string",
+            "title": "Affected Doc Id"
+          },
+          "effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Date"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_id",
+          "source",
+          "kind",
+          "acting_doc_id",
+          "affected_doc_id",
+          "effective_date"
+        ],
+        "title": "EventModel"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "LookupModel": {
+        "properties": {
+          "resolution": {
+            "$ref": "#/components/schemas/ResolutionModel"
+          },
+          "validity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "resolution",
+          "validity"
+        ],
+        "title": "LookupModel"
+      },
+      "ResolutionModel": {
+        "properties": {
+          "doc_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Id"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "candidates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidates",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "doc_id",
+          "method"
+        ],
+        "title": "ResolutionModel"
+      },
+      "SourceModel": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "field",
+          "value",
+          "as_of"
+        ],
+        "title": "SourceModel"
+      },
+      "SuccessorModel": {
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "hops": {
+            "type": "integer",
+            "title": "Hops"
+          },
+          "effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Date"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doc_id",
+          "kind",
+          "hops",
+          "effective_date",
+          "label"
+        ],
+        "title": "SuccessorModel"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "ValidityModel": {
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "on": {
+            "type": "string",
+            "title": "On"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "not_issued",
+              "forthcoming",
+              "in_force",
+              "ended",
+              "suspended",
+              "conflict",
+              "unknown"
+            ],
+            "title": "State"
+          },
+          "in_force": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Force"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial"
+          },
+          "successors": {
+            "items": {
+              "$ref": "#/components/schemas/SuccessorModel"
+            },
+            "type": "array",
+            "title": "Successors"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/SourceModel"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "pack": {
+            "type": "string",
+            "title": "Pack"
+          },
+          "data_as_of": {
+            "type": "string",
+            "title": "Data As Of"
+          },
+          "stale_data": {
+            "type": "boolean",
+            "title": "Stale Data"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "issued": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issued"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doc_id",
+          "label",
+          "on",
+          "state",
+          "in_force",
+          "start",
+          "end",
+          "partial",
+          "successors",
+          "sources",
+          "pack",
+          "data_as_of",
+          "stale_data",
+          "text"
+        ],
+        "title": "ValidityModel"
+      }
+    }
+  }
+}

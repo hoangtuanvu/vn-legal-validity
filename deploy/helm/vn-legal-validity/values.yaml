@@ -1,0 +1,113 @@
+replicaCount: 2
+
+image:
+  repository: vn-legal-validity
+  tag: ""                      # default: the chart's appVersion
+  digest: ""                   # "sha256:...": pull this exact image (immutable); wins over tag
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# The data pack (docs/design.md §4), mounted read-only at <mountPath>/<name>. One source:
+# - existingClaim: a PVC that holds <name>/;
+# - pull: an init container runs `vn-legal-validity pack pull <name> --url <url> --packs-dir <mountPath>`, then checks
+#   the sha256 of <name>/manifest.json against manifestSha256. The manifest lists every file's sha256, which the
+#   service verifies again at startup, so this pins the exact pack.
+pack:
+  name: vileon-2.0.0+vbpl-8977887
+  mountPath: /packs
+  existingClaim: vn-legal-validity-pack
+  pull:
+    enabled: false
+    url: ""                    # the pack registry's base URL (docs/production.md)
+    manifestSha256: ""         # required with pull: sha256sum <pack>/manifest.json
+    sizeLimit: 1Gi
+    tokenSecret:               # optional: a Secret with a read token for the registry
+      name: ""
+      key: token
+
+rest:
+  port: 8080
+  logLevel: info
+  logFormat: json              # json or text
+  gracefulTimeoutSeconds: 20   # finish requests in flight after SIGTERM
+  docs: true                   # /docs, /redoc, /openapi.json
+  extraArgs: []
+
+# A second container: MCP over streamable HTTP at /mcp (for an MCP hub or an agent in the cluster).
+mcp:
+  enabled: false
+  port: 8765
+  stateless: true
+  allowedHosts: []             # non-empty: DNS-rebinding protection, only these Host headers
+  extraArgs: []
+
+# Bearer tokens (REST and MCP). Never put tokens in values: reference Secrets.
+auth:
+  existingSecret: ""           # a Secret whose <key> holds the API tokens, one per line or comma-separated
+  key: tokens
+  adminSecret: ""              # a Secret whose <adminKey> holds the token for POST /admin/reload (REST)
+  adminKey: admin-token
+
+service:
+  type: ClusterIP
+  port: 80
+  mcpPort: 8765
+
+# Measured with the fused pack (169k documents), one process, 2026-12-09: ~320 MiB resident once settled, ~580 MiB
+# at peak while loading and verifying, ~500 MiB after one hot reload (SIGHUP or /admin/reload, which briefly holds
+# two packs). Change packs with rolling updates (new pods); the 1536Mi limit leaves room for a hot reload.
+# The smallest limit that serves is 448Mi; a hot reload needs a limit of at least 768Mi (below it the reload guard
+# refuses and the current pack keeps serving). Details: docs/requirements.md.
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1536Mi
+mcpResources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1536Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: false
+  from: []                     # who may connect; empty: pods in the release's namespace
+
+serviceMonitor:
+  enabled: false               # needs the Prometheus Operator CRDs
+  interval: 30s
+  labels: {}
+
+terminationGracePeriodSeconds: 30
+preStopSleepSeconds: 5         # let endpoints drop the pod before SIGTERM
+
+# No runAsUser or fsGroup: OpenShift's restricted SCC assigns them; the image runs as any non-root UID.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+extraEnv: []
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,119 @@
+[project]
+name = "vn-legal-validity"
+dynamic = ["version"]
+description = "Validity layer for Vietnamese legal AI: is this law in force on the question's date, what replaced it, and do an answer's citations hold up. Deterministic, no LLM, built on ViLeOn and vbpl.vn metadata."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "hoangtuanvu" }]
+keywords = ["vietnamese", "legal", "law", "validity", "citations", "rag", "agents", "mcp", "langchain", "milvus",
+            "knowledge-graph"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Natural Language :: Vietnamese",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Text Processing :: Linguistic",
+]
+dependencies = ["polars>=1.20"]
+
+[project.urls]
+Homepage = "https://github.com/hoangtuanvu/vn-legal-validity"
+Repository = "https://github.com/hoangtuanvu/vn-legal-validity"
+Issues = "https://github.com/hoangtuanvu/vn-legal-validity/issues"
+Changelog = "https://github.com/hoangtuanvu/vn-legal-validity/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+# MCP server for any agent (a customer's MCP knowledge hub, Claude, Deep Agents through langchain-mcp-adapters).
+mcp = ["mcp>=2.0"]
+# Middleware for LangChain v1 agents and Deep Agents (wrap_tool_call / after_agent).
+langchain = ["langchain>=1.4"]
+# Validity fields and date filters for Milvus collections.
+milvus = ["pymilvus>=2.6"]
+# REST service (FastAPI) for stacks that are not Python.
+server = ["fastapi>=0.115", "uvicorn>=0.30"]
+
+[project.scripts]
+vn-legal-validity = "vn_legal_validity.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8",
+    "pytest-cov>=6",
+    "ruff>=0.9",
+]
+# Tests of the runtime adapters: the server, mcp and milvus extras, FastAPI's TestClient (httpx) and milvus-lite
+# (the Milvus test skips where milvus-lite does not install).
+runtime-test = ["fastapi>=0.115", "uvicorn>=0.30", "mcp>=2.0", "pymilvus>=2.6", "httpx>=0.27", "milvus-lite>=2.4"]
+# Tests of the langchain adapter and the Deep Agents smoke test (no network: fake chat models).
+agent-test = ["langchain>=1.4", "deepagents>=0.7"]
+# The notebooks in notebooks/ and their test (tests/test_notebooks.py, marker `notebooks`); not a default group:
+# `uv sync --group notebooks`.
+notebooks = ["nbclient>=0.10", "nbformat>=5.10", "ipykernel>=6.29", "matplotlib>=3.9"]
+
+[tool.uv]
+# A plain `uv sync` installs everything the full test suite needs, so no adapter test skips silently.
+default-groups = ["dev", "runtime-test", "agent-test"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/vn_legal_validity/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vn_legal_validity"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/LICENSE", "/NOTICE.md", "/CHANGELOG.md"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["packs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/vn_legal_validity/vendor/*" = ["E", "W", "B", "UP", "SIM", "I", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "notebooks: runs every notebook in notebooks/ against the synthetic pack (needs the notebooks group)",
+]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# Not type-clean yet (tracked in CHANGELOG): the vendored normaliser (kept as upstream wrote it), index.py (state
+# strings typed as str where the contract says Literal; Optional narrowing) and the MCP adapter (an import fallback
+# across MCP SDK versions).
+[[tool.mypy.overrides]]
+module = ["vn_legal_validity.vendor.*", "vn_legal_validity.index", "vn_legal_validity.adapters.mcp"]
+ignore_errors = true
+
+[tool.coverage.run]
+source = ["vn_legal_validity"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = false
+skip_covered = true
+

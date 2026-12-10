@@ -1,0 +1,219 @@
+{{- if and .Values.pack.pull.enabled .Values.pack.existingClaim }}
+{{- fail "pack: set pack.existingClaim or pack.pull.enabled, not both" }}
+{{- end }}
+{{- if not (or .Values.pack.pull.enabled .Values.pack.existingClaim) }}
+{{- fail "pack: set pack.existingClaim (a PVC holding <pack.name>/) or pack.pull.enabled with url and manifestSha256" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vn-legal-validity.fullname" . }}
+  labels:
+    {{- include "vn-legal-validity.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "vn-legal-validity.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vn-legal-validity.selectorLabels" . | nindent 8 }}
+      annotations:
+        vn-legal-validity/pack: {{ .Values.pack.name | quote }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.pack.pull.enabled }}
+      initContainers:
+        - name: pull-pack
+          image: {{ include "vn-legal-validity.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: PACK_NAME
+              value: {{ .Values.pack.name | quote }}
+            - name: PACK_URL
+              value: {{ required "pack.pull.url is required" .Values.pack.pull.url | quote }}
+            - name: MANIFEST_SHA256
+              value: {{ required "pack.pull.manifestSha256 is required (sha256sum <pack>/manifest.json)" .Values.pack.pull.manifestSha256 | quote }}
+            {{- with .Values.pack.pull.tokenSecret }}
+            {{- if .name }}
+            - name: VN_LEGAL_VALIDITY_PACK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name }}
+                  key: {{ .key }}
+            {{- end }}
+            {{- end }}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              vn-legal-validity pack pull "$PACK_NAME" --url "$PACK_URL" --packs-dir {{ .Values.pack.mountPath }}
+              echo "$MANIFEST_SHA256  {{ .Values.pack.mountPath }}/$PACK_NAME/manifest.json" | sha256sum -c -
+          volumeMounts:
+            - name: pack
+              mountPath: {{ .Values.pack.mountPath }}
+            - name: tmp
+              mountPath: /tmp
+      {{- end }}
+      containers:
+        - name: rest
+          image: {{ include "vn-legal-validity.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["vn-legal-validity"]
+          args:
+            - serve
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.rest.port | quote }}
+            - --log-level
+            - {{ .Values.rest.logLevel | quote }}
+            - --log-format
+            - {{ .Values.rest.logFormat | quote }}
+            - --graceful-timeout
+            - {{ .Values.rest.gracefulTimeoutSeconds | quote }}
+            {{- if not .Values.rest.docs }}
+            - --no-docs
+            {{- end }}
+            {{- range .Values.rest.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            {{- include "vn-legal-validity.packEnv" . | nindent 12 }}
+            {{- if .Values.auth.adminSecret }}
+            - name: VN_LEGAL_VALIDITY_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.adminSecret }}
+                  key: {{ .Values.auth.adminKey }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.rest.port }}
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- include "vn-legal-validity.lifecycle" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "vn-legal-validity.packMounts" . | nindent 12 }}
+        {{- if .Values.mcp.enabled }}
+        - name: mcp
+          image: {{ include "vn-legal-validity.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["vn-legal-validity"]
+          args:
+            - mcp
+            - --http
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.mcp.port | quote }}
+            - --log-level
+            - {{ .Values.rest.logLevel | quote }}
+            - --log-format
+            - {{ .Values.rest.logFormat | quote }}
+            - --graceful-timeout
+            - {{ .Values.rest.gracefulTimeoutSeconds | quote }}
+            {{- if .Values.mcp.stateless }}
+            - --stateless
+            {{- end }}
+            {{- range .Values.mcp.allowedHosts }}
+            - --allowed-host
+            - {{ . | quote }}
+            {{- end }}
+            {{- range .Values.mcp.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            {{- include "vn-legal-validity.packEnv" . | nindent 12 }}
+          ports:
+            - name: mcp
+              containerPort: {{ .Values.mcp.port }}
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: mcp
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: mcp
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: mcp
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- include "vn-legal-validity.lifecycle" . | nindent 10 }}
+          resources:
+            {{- toYaml .Values.mcpResources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            {{- include "vn-legal-validity.packMounts" . | nindent 12 }}
+        {{- end }}
+      volumes:
+        - name: pack
+          {{- if .Values.pack.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.pack.existingClaim }}
+            readOnly: true
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ .Values.pack.pull.sizeLimit }}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.auth.existingSecret }}
+        - name: tokens
+          secret:
+            secretName: {{ .Values.auth.existingSecret }}
+            items:
+              - key: {{ .Values.auth.key }}
+                path: {{ .Values.auth.key }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

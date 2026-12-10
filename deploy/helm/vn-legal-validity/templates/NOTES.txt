@@ -1,0 +1,18 @@
+vn-legal-validity {{ .Chart.AppVersion }} serves the pack {{ .Values.pack.name }}.
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vn-legal-validity.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -s localhost:8080/readyz
+  curl -s {{ if .Values.auth.existingSecret }}-H "Authorization: Bearer $TOKEN" {{ end }}'localhost:8080/v1/state?ref=10/2012/QH13&on=2026-12-09'
+{{- if not .Values.auth.existingSecret }}
+
+No API tokens (auth.existingSecret is empty): the service logs "auth disabled". Put it behind a gateway that
+authenticates, or create a Secret with tokens and set auth.existingSecret.
+{{- end }}
+
+Metrics: /metrics (Prometheus){{ if .Values.serviceMonitor.enabled }}, scraped by the ServiceMonitor{{ end }}.
+Roll a new pack: point the PVC or pack.name/pack.pull at it and upgrade the release (pods restart one by one), or
+swap the files behind {{ .Values.pack.mountPath }}/{{ .Values.pack.name }} and send SIGHUP (docs/recipes/rest.md).
+{{- if .Values.mcp.enabled }}
+
+MCP (streamable HTTP): http://{{ include "vn-legal-validity.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.mcpPort }}/mcp
+{{- end }}

@@ -1,0 +1,42 @@
+name: release
+
+# A v* tag: ci/run.sh build checks that the tag is v<__version__> and that CHANGELOG.md has that version, builds the
+# wheel and sdist and checks their contents; twine checks their metadata; then PyPI through Trusted Publishing (no
+# token: on pypi.org a trusted publisher for this repository, workflow release.yml, environment pypi).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: ci/run.sh build
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+      - run: uvx twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/vn-legal-validity
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
