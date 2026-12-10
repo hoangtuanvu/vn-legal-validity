@@ -1,12 +1,12 @@
 name: release
 
-# A v* tag: ci/run.sh build checks that the tag is v<__version__> and that CHANGELOG.md has that version, builds the
+# A v<digit> tag: ci/run.sh build checks that the tag is v<__version__> and that CHANGELOG.md has that version, builds the
 # wheel and sdist and checks their contents; twine checks their metadata; then PyPI through Trusted Publishing (no
 # token: on pypi.org a trusted publisher for this repository, workflow release.yml, environment pypi).
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]*"]   # versions only: a data pack's release is tagged with the pack's name (vileon-...)
 
 permissions:
   contents: read
