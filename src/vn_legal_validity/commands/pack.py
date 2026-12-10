@@ -346,7 +346,7 @@ def _run_upstream(args: argparse.Namespace) -> int:
 
 
 # ------------------------------------------------------------------------------------- pull / publish / verify
-_DISTRIBUTION = ("pull", "publish", "verify", "promote", "channels")
+_DISTRIBUTION = ("pull", "publish", "archive", "verify", "promote", "channels")
 
 
 def _add_distribution_parsers(sub: Any) -> None:
@@ -368,6 +368,11 @@ def _add_distribution_parsers(sub: Any) -> None:
     u.add_argument("--channel", help="also point this channel at the pack (latest; promote to stable after review)")
     u.add_argument("--gate-report", type=Path, metavar="FILE", help="the `pack gate --out` report: recorded in the "
                    "channel index; a failed gate is refused")
+    a = sub.add_parser("archive", help="write the files `publish` uploads (archive, sha256, manifest) to a folder, "
+                       "for a static host or an offline copy; `pull --url` installs from there (file:// for a folder)")
+    a.add_argument("pack", help="path or name of the pack")
+    a.add_argument("--out", type=Path, default=Path("dist-packs"), help="folder that gets <pack name>/ "
+                   "(default: %(default)s)")
     pr = sub.add_parser("promote", help="point a channel at a published pack (a person's step, e.g. latest -> stable)")
     pr.add_argument("name", nargs="?", help="pack name (or --from-channel)")
     pr.add_argument("--channel", required=True, help="the channel to move, e.g. stable")
@@ -451,6 +456,10 @@ def _run_distribution(args: argparse.Namespace) -> int:
                       f"channels {', '.join(e.get('channels') or []) or '-'}")
             return 0
         pack = find_pack(args.pack)
+        if args.action == "archive":
+            for f in D.write_release(pack, args.out):
+                print(f)
+            return 0
         if args.action == "publish":
             gate = None
             if args.gate_report:

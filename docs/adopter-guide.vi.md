@@ -36,8 +36,15 @@ vn-legal-validity serve --pack current --watch                               # d
 Gói nền là dữ liệu công khai (ViLeOn và metadata vbpl.vn). Bạn chỉ cần nó một lần, và chỉ làm lại khi các nguồn đó
 ra bản mới (`vn-legal-validity pack upstream` cho biết).
 
-- Khi có gói phát hành: `vn-legal-validity pack pull vileon-2.0.0+vbpl-8977887 --url <địa chỉ kho gói>`.
-- Hiện tại: build một lần từ nguồn, như mục Quickstart của README (`pack build --vileon … --vbpl …`).
+- Cách nhanh nhất: tải gói đã phát hành trên GitHub Releases (lệnh kiểm tra sha256 và checksum từng file
+  trước khi cài):
+
+  ```bash
+  vn-legal-validity pack pull vileon-2.0.0+vbpl-8977887 \
+      --url https://github.com/hoangtuanvu/vn-legal-validity/releases/download
+  ```
+
+- Hoặc build một lần từ nguồn, như mục Quickstart của README (`pack build --vileon … --vbpl …`).
 
 Gói nằm trong thư mục gói: mặc định `~/.cache/vn-legal-validity/packs`, đổi bằng biến `VN_LEGAL_VALIDITY_PACKS`. Các gói
 có dữ liệu của bạn và link `current` nằm cùng thư mục với gói nền.
@@ -126,7 +133,7 @@ gói mới, kiểm checksum, rồi đổi trong lúc vẫn phục vụ (đo trê
 Docker: chưa có ảnh công khai, nên build ảnh từ mã nguồn (trong thư mục repository), một lần cho mỗi phiên bản:
 
 ```bash
-docker build -f deploy/Dockerfile -t vn-legal-validity:0.3.1 .
+docker build -f deploy/Dockerfile -t vn-legal-validity:0.3.2 .
 ```
 
 Chạy dịch vụ (thư mục gói trên máy chủ: `/srv/packs`, gắn chỉ đọc). Ảnh đặt sẵn `VN_LEGAL_VALIDITY_PACK=/packs/current`
@@ -134,7 +141,7 @@ và chạy được với bất kỳ UID nào:
 
 ```bash
 docker run -d -p 8080:8080 -v /srv/packs:/packs:ro -e VN_LEGAL_VALIDITY_API_TOKENS="$TOKEN" \
-    vn-legal-validity:0.3.1 vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
+    vn-legal-validity:0.3.2 vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
 ```
 
 Link `current` là tương đối (chỉ chứa tên gói), nên đúng cả trên máy chủ lẫn trong container.
@@ -160,7 +167,7 @@ với UID của chủ thư mục; giới hạn 1 GiB là đủ:
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --memory=1g \
     -v /srv/packs:/packs -v /srv/exports:/exports:ro -e VN_LEGAL_VALIDITY_PACKS=/packs \
-    vn-legal-validity:0.3.1 vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
+    vn-legal-validity:0.3.2 vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
     --metadata /exports/trang-thai.csv --activate --keep 7
 ```
 

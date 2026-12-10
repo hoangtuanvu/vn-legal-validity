@@ -12,7 +12,7 @@ A directory `<packs>/<name>/` (default `~/.cache/vn-legal-validity/packs`, or `V
 | `manifest.json` | – | name, format_version 1, built_at, builder_version, profiles, snapshots {vileon, vbpl}, sources [{name, dataset, revision, licence, attribution, input sha256}], files {name: sha256}, evidence_included |
 | `documents.parquet` | ViLeOn ∪ vbpl (no translations) | doc_id, source, vileon_id, vbpl_id, number, number_key, doc_type, issuer, scope (central/local), title, label, issue_date, effective_date, vileon_expiry_date, vileon_validity, vileon_status_text_conflict, vbpl_status, vbpl_end_date |
 | `events.parquet` | change events | event_id, source, kind, acting_doc_id, affected_doc_id, effective_date, evidence (null unless --evidence) |
-| `articles.parquet` | ViLeOn articles | article_id, doc_id, article_no, heading |
+| `articles.parquet` | ViLeOn articles | article_id, doc_id, article_no (`heading` is kept empty) |
 
 - `doc_id`: ViLeOn's id for ViLeOn documents (matched vbpl rows are attached through `vbpl_id`), `vbpl:<id>` for
   vbpl-only documents.

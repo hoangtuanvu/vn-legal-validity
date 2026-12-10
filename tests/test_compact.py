@@ -94,6 +94,12 @@ def test_tables_are_read_on_access_with_only_the_columns_asked(fused_pack, tmp_p
         LazyTables(broken)
 
 
+def test_a_built_pack_keeps_no_article_headings(fused_pack) -> None:
+    """Headings are text from the documents' bodies: the column stays, always empty, though the inputs have them."""
+    arts = pl.read_parquet(fused_pack / "articles.parquet")
+    assert "heading" in arts.columns and arts.height > 0 and arts["heading"].null_count() == arts.height
+
+
 def test_the_index_reads_no_headings_and_evidence_only_when_the_pack_has_it() -> None:
     used = ValidityIndex.columns_used({"evidence_included": False})
     assert "heading" not in used["articles"] and "evidence" not in used["events"]

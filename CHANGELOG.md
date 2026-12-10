@@ -2,6 +2,25 @@
 
 Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs carry a `format_version`).
 
+## 0.3.2 (2026-12-10)
+
+### Changed
+- A built pack keeps no article headings: the `heading` column of `articles.parquet` is always empty. Headings are
+  text from the documents' bodies and nothing read them, so a pack now holds metadata only (NOTICE.md). Packs built
+  before still load; a rebuild differs from them in `articles.parquet` only (about 8 MB smaller).
+
+### Added
+- `pack archive <pack> --out DIR` writes the three files `pack publish` uploads (the archive, its sha256, the
+  manifest) to `DIR/<name>/`, for a static host or an offline copy; `pack pull <name> --url <host>` installs from
+  there, and `--url file://DIR` from a folder. It refuses what `publish` refuses, and never overwrites a release.
+- The pack `vileon-2.0.0+vbpl-8977887` is published on the GitHub Releases of
+  https://github.com/hoangtuanvu/vn-legal-validity: `pack pull vileon-2.0.0+vbpl-8977887 --url
+  https://github.com/hoangtuanvu/vn-legal-validity/releases/download` installs it, verified, without a build.
+
+### Fixed
+- The activation gate printed its 0.5% state-flip limit as "at most 0%"; every limit now prints as set.
+- `pack pull` from a `file://` folder that lacks the pack says "not found", as a registry's HTTP 404 does.
+
 ## 0.3.1 (2026-12-10)
 
 ### Fixed

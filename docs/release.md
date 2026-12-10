@@ -30,7 +30,14 @@
 2. Tag `v<version>` on that commit and push the tag. The `release` workflow checks that the tag matches
    `__version__`, builds the wheel and sdist, checks them with `twine check` and publishes them to PyPI through
    Trusted Publishing (no stored token).
-3. Packs are not released here. An adopter builds its own from the public sources (`vn-legal-validity pack build
-   …`), checks it (`pack info`, `selftest`, `doctor`) and, when it runs a pack registry, publishes it there:
-   `vn-legal-validity pack publish <pack> --url <registry>` with the token in `VN_LEGAL_VALIDITY_PACK_TOKEN`. The
-   token is read from the environment and never printed or stored.
+3. A data pack is released apart from the code, as a GitHub Release tagged with the pack's name (for example
+   `vileon-2.0.0+vbpl-8977887`; the `release` workflow runs for `v<digit>` tags only). Build it from the public
+   sources with the released version (`vn-legal-validity pack build …`), check it (`pack info`, `selftest`,
+   `doctor`, and `pack gate` against the pack it follows), write its release files with `vn-legal-validity pack
+   archive <pack> --out dist-packs` and attach the three files of `dist-packs/<name>/` to the release
+   (`gh release create <name> dist-packs/<name>/* --latest=false`). `vn-legal-validity pack pull <name> --url
+   https://github.com/hoangtuanvu/vn-legal-validity/releases/download` then installs it. A released pack never changes: a
+   new build gets a new name.
+4. An adopter that runs its own pack registry publishes there: `vn-legal-validity pack publish <pack> --url
+   <registry>` with the token in `VN_LEGAL_VALIDITY_PACK_TOKEN`. The token is read from the environment and never
+   printed or stored.

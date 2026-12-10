@@ -38,6 +38,16 @@ def _check(g: dict, name: str) -> dict:
 def test_a_rebuild_from_unchanged_inputs_passes(fused_pack, tmp_path) -> None:
     g = gate_packs(fused_pack, _build(tmp_path), on=ON)
     assert g["passed"], gate_text(g)
+
+
+def test_each_limit_prints_as_set(fused_pack, tmp_path) -> None:
+    """The activation gate's 0.5% once printed as "at most 0%"."""
+    g = gate_packs(fused_pack, _build(tmp_path / "a"), on=ON, max_flip_share=0.005, max_removed_share=0.0)
+    assert _check(g, "state flips")["detail"].endswith("at most 0.5%)")
+    assert _check(g, "removed documents")["detail"].endswith("at most 0%)")
+    d = gate_packs(fused_pack, _build(tmp_path / "b"), on=ON)
+    assert _check(d, "state flips")["detail"].endswith("at most 5%)")
+    assert _check(d, "removed documents")["detail"].endswith("at most 1%)")
     assert _check(g, "state flips")["detail"].startswith("0 of ")
     assert _check(g, "10/2012/QH13 ended 2021-01-01, replaced by 45/2019/QH14")["passed"]
     assert g["diff"]["states"]["changed"] == 0 and g["diff"]["conflicts"]["delta"] == 0

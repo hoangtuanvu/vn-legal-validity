@@ -12,20 +12,26 @@ replaced it, and do the citations in an answer still hold. Deterministic: no LLM
 ## Install
 
 ```bash
-pip install vn-legal-validity                     # the core (polars only)
+pip install vn-legal-validity                     # the core (polars only); Python 3.11+
 pip install "vn-legal-validity[server,mcp]"       # REST service and MCP server
 pip install "vn-legal-validity[langchain]"        # middleware for LangChain v1 / Deep Agents
 pip install "vn-legal-validity[milvus]"           # Milvus validity fields and date filters
 pip install "vn-legal-validity @ git+https://github.com/hoangtuanvu/vn-legal-validity.git"   # from git
 ```
 
-Then a data pack. None is distributed: build one locally from the public datasets (Quickstart below), that is
-ViLeOn's knowledge graph (CC BY 4.0, https://github.com/tmquan/ViLeOn; run its own build, `python -m vlonto.cli all`)
-and the vbpl.vn metadata (CC BY 4.0, Hugging Face `th1nhng0/vietnamese-legal-documents`). Then check the install:
+Then a data pack. Pull the published one (a 15 MB download; its sha256 and every file's checksum are checked before
+it is installed) and check the install:
 
 ```bash
+vn-legal-validity pack pull vileon-2.0.0+vbpl-8977887 \
+    --url https://github.com/hoangtuanvu/vn-legal-validity/releases/download
 vn-legal-validity doctor     # version, extras, pack, checksums, data age, memory; exit 1 if blocked
+vn-legal-validity selftest   # checksums and known answers (the 2021 Labour Code replacement)
 ```
+
+The pack is built from ViLeOn's knowledge graph (CC BY 4.0, https://github.com/tmquan/ViLeOn) and the vbpl.vn
+metadata (CC BY 4.0, Hugging Face `th1nhng0/vietnamese-legal-documents`) and holds metadata only (NOTICE.md). To
+build one yourself instead, run ViLeOn's own build (`python -m vlonto.cli all`), then `pack build` (Quickstart below).
 
 Changes: [CHANGELOG.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/CHANGELOG.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
 
@@ -128,9 +134,9 @@ seconds after `uv sync --group notebooks`; CI runs them all against a synthetic 
 
 - Runbook: [docs/production.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/production.md) (deploy, configuration, security, monitoring, pack refresh and
   rollback, capacity).
-- `vn-legal-validity doctor` checks an installation and its pack; `pack pull` installs a published, verified pack;
+- `vn-legal-validity doctor` checks an installation and its pack; `pack pull` installs a published, verified pack (`pack archive` writes one's release files for a static host or an offline copy);
   `pack diff` reviews a rebuilt pack before rollout; `audit-pack` measures accuracy with a human reviewer.
 - REST and MCP over HTTP take bearer tokens; probes and `/metrics` stay open (docs/recipes/rest.md).
 
-Status: 0.3.1. Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
+Status: 0.3.2. Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
 Nothing here is legal advice.

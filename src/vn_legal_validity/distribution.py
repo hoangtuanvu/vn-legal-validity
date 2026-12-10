@@ -1,5 +1,6 @@
 """Publish and pull data packs (docs/release.md): a pack travels as a deterministic tar.gz, the archive's sha256
-and the pack's manifest, on a GitLab generic package registry or any server with the same layout:
+and the pack's manifest, on a GitLab generic package registry or any server with the same layout (`pack archive`
+writes it to a folder: for a static host such as a GitHub release, or for an offline copy):
 
     <base>/<pack name>/<pack name>.tar.gz
     <base>/<pack name>/<pack name>.tar.gz.sha256
@@ -115,6 +116,8 @@ def _get_small(url: str) -> bytes | None:
             return None
         raise DistributionError(f"GET {_where(url)}: HTTP {e.code}") from None
     except (urllib.error.URLError, OSError) as e:
+        if isinstance(getattr(e, "reason", e), FileNotFoundError):   # a file:// folder without that file
+            return None
         raise DistributionError(f"GET {_where(url)}: {getattr(e, 'reason', e)}") from None
     with resp:
         body = resp.read(MAX_SMALL_BYTES + 1)
@@ -333,18 +336,7 @@ def publish(pack_dir: str | Path, *, base: str | None = None, channel: str | Non
             raise DistributionError(f"{name}: the gate failed ({failed}); review it, fix the inputs, or publish "
                                     "without a channel")
         idx = read_index(base)
-    if m.get("evidence_included"):
-        raise DistributionError(f"{name}: built with --evidence (sentences quoted from document text); such a pack "
-                                "is never published (NOTICE.md)")
-    if m.get("format_version") == FORMAT_VERSION_METADATA:
-        raise DistributionError(f"{name}: holds an adopter's own validity metadata (pack build --metadata); such a "
-                                "pack stays with that adopter and is never published")
-    if blocking := (m.get("drift") or {}).get("blocking"):
-        more = f" (and {len(blocking) - 3} more)" if len(blocking) > 3 else ""
-        raise DistributionError(f"{name}: built with blocking drift (inputs that changed in ways a person must review "
-                                f"first; `pack gate` lists them): " + "; ".join(blocking[:3]) + more)
-    if problems := verify(pack_dir):
-        raise DistributionError(f"{name}: " + "; ".join(problems))
+    _check_publishable(pack_dir, m)
     urls = [file_url(base, name, archive_name(name)), file_url(base, name, archive_name(name) + ".sha256"),
             file_url(base, name, "manifest.json")]
     if _get_small(urls[1]) is not None:
@@ -365,6 +357,51 @@ def publish(pack_dir: str | Path, *, base: str | None = None, channel: str | Non
         _write_index(base, idx)
         urls.append(index_url(base))
     return urls
+
+
+def _check_publishable(pack_dir: Path, m: dict[str, Any]) -> None:
+    """Refuse a pack that must stay with its builder: one with evidence sentences or an adopter's own metadata, one
+    built with blocking drift, or one whose files differ from its manifest."""
+    name = m["name"]
+    if m.get("evidence_included"):
+        raise DistributionError(f"{name}: built with --evidence (sentences quoted from document text); such a pack "
+                                "is never published (NOTICE.md)")
+    if m.get("format_version") == FORMAT_VERSION_METADATA:
+        raise DistributionError(f"{name}: holds an adopter's own validity metadata (pack build --metadata); such a "
+                                "pack stays with that adopter and is never published")
+    if blocking := (m.get("drift") or {}).get("blocking"):
+        more = f" (and {len(blocking) - 3} more)" if len(blocking) > 3 else ""
+        raise DistributionError(f"{name}: built with blocking drift (inputs that changed in ways a person must review "
+                                f"first; `pack gate` lists them): " + "; ".join(blocking[:3]) + more)
+    if problems := verify(pack_dir):
+        raise DistributionError(f"{name}: " + "; ".join(problems))
+
+
+def write_release(pack_dir: str | Path, out_dir: str | Path) -> list[Path]:
+    """Write the three files `publish` uploads (the archive, its sha256, the manifest) to ``out_dir/<name>/``
+    instead, for a static host (a GitHub release, an object store) or an offline copy: ``pull <name> --url <its
+    address>`` installs the pack from there (``file://`` for a folder). Refuses what `publish` refuses; a release
+    folder that exists is never overwritten."""
+    pack_dir = Path(pack_dir)
+    m = read_manifest(pack_dir)
+    name = m["name"]
+    if name == INDEX_NAME:
+        raise DistributionError(f"a pack cannot be called {INDEX_NAME!r} (the registry keeps the channel index there)")
+    _check_publishable(pack_dir, m)
+    out_dir = Path(out_dir)
+    dest = out_dir / name
+    if dest.exists():
+        raise DistributionError(f"{dest} exists: a released pack never changes, so build under a new name")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=".release-", dir=out_dir))
+    try:
+        archive, digest = make_archive(pack_dir, tmp)
+        (tmp / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="utf-8")
+        shutil.copyfile(pack_dir / "manifest.json", tmp / "manifest.json")
+        tmp.rename(dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return [dest / archive_name(name), dest / (archive_name(name) + ".sha256"), dest / "manifest.json"]
 
 
 # -------------------------------------------------------------------------------------------------------- pull

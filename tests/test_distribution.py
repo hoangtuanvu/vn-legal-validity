@@ -306,3 +306,45 @@ def test_the_helm_token_name_is_accepted(monkeypatch) -> None:
         monkeypatch.delenv(env, raising=False)
     monkeypatch.setenv("VN_LEGAL_VALIDITY_PACK_TOKEN", "x" * 24)
     assert D._auth() == {"PRIVATE-TOKEN": "x" * 24}
+
+
+def test_archive_writes_what_publish_uploads_and_pull_installs_it_from_a_folder(fused_pack, registry, tmp_path) -> None:
+    name = read_manifest(fused_pack)["name"]
+    files = D.write_release(fused_pack, tmp_path / "rel")
+    assert [f.name for f in files] == [f"{name}.tar.gz", f"{name}.tar.gz.sha256", "manifest.json"]
+    assert all(f.parent == tmp_path / "rel" / name for f in files)
+    assert sorted(p.name for p in (tmp_path / "rel").iterdir()) == [name]          # no temp folder left behind
+    D.publish(fused_pack, base=registry.base)                                        # the bytes a registry gets
+    for f in files:
+        assert registry.files[registry.path(name, f.name)] == f.read_bytes()
+    installed = D.pull(name, base=(tmp_path / "rel").as_uri(), packs_dir=tmp_path / "packs")
+    assert verify(installed) == [] and ValidityIndex.load(installed).info()["documents"] > 0
+    with pytest.raises(D.DistributionError, match="never changes"):
+        D.write_release(fused_pack, tmp_path / "rel")
+
+
+def test_pulling_a_name_a_folder_does_not_hold_says_not_found(tmp_path) -> None:
+    (tmp_path / "rel").mkdir()
+    with pytest.raises(D.DistributionError, match="not found"):
+        D.pull("vileon-0.0.0", base=(tmp_path / "rel").as_uri(), packs_dir=tmp_path / "packs")
+    assert not (tmp_path / "packs").exists()
+
+
+def test_archive_refuses_what_publish_refuses(inputs, tmp_path) -> None:
+    kg, vb = inputs
+    p = build_pack(vileon_dir=kg, vbpl_dir=vb, vbpl_revision="synthetic0", out_dir=tmp_path / "ev", evidence=True,
+                   count_on="2026-12-09")
+    with pytest.raises(D.DistributionError, match="evidence"):
+        D.write_release(p, tmp_path / "rel")
+    assert not (tmp_path / "rel").exists()
+
+
+def test_cli_archive_then_pull_from_the_folder(fused_pack, tmp_path, capsys) -> None:
+    name = read_manifest(fused_pack)["name"]
+    rel, packs = tmp_path / "rel", tmp_path / "packs"
+    assert main(["pack", "archive", str(fused_pack), "--out", str(rel)]) == 0
+    printed = capsys.readouterr().out.split()
+    assert [Path(x).name for x in printed] == [f"{name}.tar.gz", f"{name}.tar.gz.sha256", "manifest.json"]
+    assert main(["pack", "pull", name, "--url", rel.as_uri(), "--packs-dir", str(packs)]) == 0
+    assert verify(packs / name) == []
+    assert main(["pack", "archive", str(fused_pack), "--out", str(rel)]) == 1

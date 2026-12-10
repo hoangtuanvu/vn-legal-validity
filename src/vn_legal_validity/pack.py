@@ -737,10 +737,12 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
         docs_df, events_df, meta_stats = _apply_metadata(docs_df, events_df, Path(metadata), metadata_as_of, log)
         stats["metadata"] = meta_stats
     arts = vt["articles"]
+    # Article headings are text from the documents' bodies and nothing reads them (the index loads no headings): the
+    # column stays, always empty, so a pack holds metadata only and can be distributed (NOTICE.md).
     articles_df = arts.select(pl.col("article_id").cast(pl.Utf8), pl.col("doc_id").cast(pl.Utf8),
                               pl.col("article_no").cast(pl.Utf8),
                               (pl.col("segment") if "segment" in arts.columns else pl.lit("main")).cast(pl.Utf8).alias("segment"),
-                              (pl.col("heading") if "heading" in arts.columns else pl.lit(None)).cast(pl.Utf8).alias("heading"),
+                              pl.lit(None).cast(pl.Utf8).alias("heading"),
                               (pl.col("position") if "position" in arts.columns else pl.int_range(pl.len())).cast(pl.Int64).alias("position"))
     rev = (vbpl_revision or "unknown")[:7]
     meta_digest = sha256_file(Path(metadata)) if metadata is not None else None
@@ -1263,6 +1265,11 @@ def _known_answers(idx: Any, on: str) -> list[tuple[str, bool, str]]:
     return out
 
 
+def _pct(share: float) -> str:
+    """A limit as the percentage it was set to, not rounded away: 0.005 -> "0.5%", 0.1 -> "10%", 0 -> "0%"."""
+    return f"{share * 100:g}%"
+
+
 def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_flip_share: float = MAX_FLIP_SHARE,
                max_new_conflicts: int | None = None, max_removed_share: float = MAX_REMOVED_SHARE,
                max_metadata_flip_share: float | None = None) -> dict[str, Any]:
@@ -1311,7 +1318,7 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
         share = d["states"]["changed"] / compared
         add("state flips", share <= max_flip_share,
             f"{d['states']['changed']:,} of {d['states']['compared']:,} documents ({share:.2%}; at most "
-            f"{max_flip_share:.0%})")
+            f"{_pct(max_flip_share)})")
         limit = max_new_conflicts if max_new_conflicts is not None else max(MIN_NEW_CONFLICTS,
                                                                               d["conflicts"]["old"] // 10)
         add("new conflicts", d["conflicts"]["delta"] <= limit,
@@ -1319,13 +1326,13 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
         removed_share = d["documents"]["removed"] / (d["old"]["documents"] or 1)
         add("removed documents", removed_share <= max_removed_share,
             f"{d['documents']['removed']:,} of {d['old']['documents']:,} ({removed_share:.2%}; at most "
-            f"{max_removed_share:.0%})")
+            f"{_pct(max_removed_share)})")
         if max_metadata_flip_share is not None and "metadata_documents" in d["states"]:
             n_meta, k_meta = d["states"]["metadata_documents"], d["states"]["metadata_changed"]
             meta_share = k_meta / (n_meta or 1)
             add(METADATA_FLIP_CHECK, meta_share <= max_metadata_flip_share,
                 f"{k_meta:,} of the {n_meta:,} documents your data covers ({meta_share:.1%}; at most "
-                f"{max_metadata_flip_share:.0%})")
+                f"{_pct(max_metadata_flip_share)})")
         snaps_old = read_manifest(find_pack(old), check_format=False).get("snapshots", {})
         for src, day in m_new.get("snapshots", {}).items():
             if snaps_old.get(src) and day < snaps_old[src]:
