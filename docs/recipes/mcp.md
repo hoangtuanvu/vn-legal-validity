@@ -1,8 +1,8 @@
 # Recipe: the validity layer as MCP tools
 
 `vn-legal-validity mcp` serves seven tools over stdio or streamable HTTP (extra `mcp`). Outputs are Vietnamese text
-for the agent; every tool takes an optional `date` (YYYY-MM-DD or D/M/YYYY, default today), because validity is
-relative to the date of the question or of the facts, not to "now".
+for the agent; every tool takes an optional `date` (YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY, default today in Vietnam),
+because validity is relative to the date of the question or of the facts, not to "now".
 
 | Tool | Use it to |
 |---|---|

@@ -118,8 +118,56 @@ VBPL_TABLES = (
 )
 
 
+# The texts dataset (``pack build --texts``): sharded, documents-NNNNN-of-MMMMM.parquet, of which the build reads id and
+# vn_text only (article_events.py), never the other columns.
+TEXTS_TABLE = Table("texts", "documents", (Column("id", "id", nonempty=True), Column("vn_text", nonempty=True)),
+                    known_extra=frozenset({
+                        "article_titles", "checksum", "citations", "doc_number", "doc_type", "download_id",
+                        "docx_url", "effective_date", "en_chars", "en_text", "gazette_number", "has_english",
+                        "has_page", "has_pdf", "is_english", "issue_date", "issuer", "issuer_kind", "issuing_body",
+                        "legal_area", "num_articles", "num_chapters", "num_citations", "num_diem", "num_khoan",
+                        "parent_acts", "pdf_url", "section", "signer", "source", "status", "tier", "tier_name",
+                        "title", "update_date", "url", "vn_chars", "year"}))
+
+
 def _hints(name: str, present: list[str]) -> list[str]:
     return difflib.get_close_matches(name, present, n=2, cutoff=0.5)
+
+
+def check_texts(shards: list[Path]) -> dict[str, Any]:
+    """Every shard of the texts dataset against :data:`TEXTS_TABLE`, from the parquet schemas alone. A missing
+    column fails at once (PackError, with the closest names present, as :func:`check_inputs` does); a column of
+    another type is blocking drift; columns the contract has not seen are warnings. Returns the parts the build adds
+    to the manifest's ``drift``."""
+    from vn_legal_validity.pack import PackError
+
+    t = TEXTS_TABLE
+    names = {c.name for c in t.columns}
+    problems: list[str] = []
+    forms: dict[str, int] = {}
+    extra: set[str] = set()
+    for f in shards:
+        try:
+            schema = dict(pl.read_parquet_schema(f))
+        except Exception as e:  # any reader error: the file is not a readable shard
+            raise PackError(f"{f}: not a readable parquet file ({type(e).__name__}: {e})") from None
+        present = list(schema)
+        for c in t.columns:
+            if c.required and c.name not in schema:
+                hint = _hints(c.name, present)
+                problems.append(f"{t.label} ({f.name}): no column {c.name!r}"
+                                + (f" (closest present: {', '.join(map(repr, hint))})" if hint else ""))
+            elif c.name in schema and (problem := _form_problem(c, schema[c.name])):
+                where = f"{t.label}.{c.name}: {problem}"
+                forms[where] = forms.get(where, 0) + 1
+        extra |= set(schema) - names - t.known_extra
+    if problems:
+        more = f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""
+        raise PackError("the texts do not match the contract this build reads (vn_legal_validity/schema.py); an "
+                        "upstream revision renamed or dropped them: " + "; ".join(problems[:5]) + more)
+    return {"blocking": [f"{w} ({n} of {len(shards)} shards)" for w, n in sorted(forms.items())],
+            "warnings": [f"{t.label}: new column(s) upstream, not read by this build: {', '.join(sorted(extra))}"]
+            if extra else [], "new_columns": sorted(extra)}
 
 
 def check_inputs(vileon_dir: Path, vbpl_dir: Path | None = None) -> dict[str, dict[str, Any]]:

@@ -8,7 +8,7 @@ writes it to a folder: for a static host such as a GitHub release, or for an off
 
 Standard library only. A token comes from the environment (``VN_LEGAL_VALIDITY_PACK_TOKEN`` or ``VN_LEGAL_VALIDITY_GITLAB_TOKEN``, else GitLab CI's
 ``CI_JOB_TOKEN``), goes only into a request header to the registry's own origin, and is never printed, logged,
-stored or sent along a redirect to another host.
+stored or sent along a redirect to another origin (scheme, host and port) or to plain http (D15).
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -74,12 +75,35 @@ def _auth() -> dict[str, str]:
     return {}
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """(scheme, host, port) of a URL, the port filled in for http and https (None when the port is not a number)."""
+    u = urlsplit(url)
+    try:
+        port = u.port
+    except ValueError:
+        return None
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), port if port is not None else _DEFAULT_PORTS.get(scheme)
+
+
+def keeps_credentials(old_url: str, new_url: str) -> bool:
+    """Whether a redirect from ``old_url`` to ``new_url`` may carry the request's credentials: the same origin
+    (scheme, host and port) and https. Plain http never carries a token, not even on the same host: it would travel
+    in clear text on the path (RP-9, D15)."""
+    old, new = _origin(old_url), _origin(new_url)
+    return old is not None and old == new and new[0] == "https"
+
+
 class _SameOriginAuth(urllib.request.HTTPRedirectHandler):
-    """Follow redirects (registries hand downloads to object storage), dropping credentials across origins."""
+    """Follow redirects (registries hand downloads to object storage), dropping credentials on any redirect that
+    leaves the origin or goes to plain http (:func:`keeps_credentials`)."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urlsplit(newurl).netloc != urlsplit(req.full_url).netloc:
+        if new is not None and not keeps_credentials(req.full_url, new.full_url):
             for h in _AUTH_HEADERS:
                 new.remove_header(h)
         return new
@@ -177,9 +201,14 @@ def make_archive(pack_dir: Path, out_dir: Path) -> tuple[Path, str]:
     return out, h.hexdigest()
 
 
-def _safe_extract(archive: Path, dest: Path, name: str) -> None:
-    """Extract a flat pack ``<name>/<file>``: no absolute path, ``..``, sub-folder, link or device."""
+def _safe_extract(archive: Path, dest: Path, name: str, *, max_bytes: int = MAX_ARCHIVE_BYTES,
+                  expected: frozenset[str] | None = None) -> None:
+    """Extract a flat pack ``<name>/<file>``: no absolute path, ``..``, sub-folder, link or device; with
+    ``expected`` (the files the published manifest names), nothing else; and never more than ``max_bytes`` in all:
+    each member's size is counted before it is written, so a small archive that unpacks to much more is refused
+    before it fills the disk (RP-13, D15)."""
     dest.mkdir(parents=True)
+    total = 0
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
             parts = PurePosixPath(member.name).parts
@@ -192,9 +221,15 @@ def _safe_extract(archive: Path, dest: Path, name: str) -> None:
                                         f"{member.name!r}")
             if len(parts) != 2 or parts[1] in ("", "."):
                 raise DistributionError(f"unsafe path in the archive: {member.name!r}")
+            if expected is not None and parts[1] not in expected:
+                raise DistributionError(f"the archive holds a file the published manifest does not name: "
+                                        f"{member.name!r}")
             target = dest / parts[1]
             if target.exists():
                 raise DistributionError(f"duplicate member in the archive: {member.name!r}")
+            total += max(member.size, 0)
+            if total > max_bytes:
+                raise DistributionError(f"the archive unpacks to more than {max_bytes:,} bytes")
             src = tar.extractfile(member)
             assert src is not None
             with src, open(target, "wb") as f:
@@ -211,8 +246,6 @@ HISTORY_KEPT = 200
 
 
 def _check_channel(channel: str) -> None:
-    import re
-
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", channel or ""):
         raise DistributionError(f"channel {channel!r}: lowercase letters, digits and '-' (e.g. latest, stable)")
 
@@ -361,7 +394,11 @@ def publish(pack_dir: str | Path, *, base: str | None = None, channel: str | Non
 
 def _check_publishable(pack_dir: Path, m: dict[str, Any]) -> None:
     """Refuse a pack that must stay with its builder: one with evidence sentences or an adopter's own metadata, one
-    built with blocking drift, or one whose files differ from its manifest."""
+    built with blocking drift, one whose files differ from its manifest, and the text guard: a pack may carry only
+    its own files (FILES, and the two article-level files together or neither), the columns of its contract, no
+    text in the columns kept empty (events.evidence, articles.heading) whatever the manifest's flag says, no
+    metadata text in a parquet footer or schema, a manifest whose stats.articles holds codes and numbers only, and
+    article-level files holding only ids, numbers, codes and dates (article_events.publish_problems)."""
     name = m["name"]
     if m.get("evidence_included"):
         raise DistributionError(f"{name}: built with --evidence (sentences quoted from document text); such a pack "
@@ -375,6 +412,245 @@ def _check_publishable(pack_dir: Path, m: dict[str, Any]) -> None:
                                 f"first; `pack gate` lists them): " + "; ".join(blocking[:3]) + more)
     if problems := verify(pack_dir):
         raise DistributionError(f"{name}: " + "; ".join(problems))
+    listed = list(m.get("files") or {})
+    if problems := listing_problems(listed):
+        raise DistributionError(f"{name}: " + "; ".join(problems) + " (a pack travels with its own files only; such "
+                                "a pack is never published)")
+    problems = []
+    article_files = [f for f in _pack.OPTIONAL_FILES if f in listed]
+    if article_files:
+        from vn_legal_validity.article_events import publish_problems
+
+        problems += publish_problems(pack_dir, article_files)
+    if _pack.LINKS_FILE in listed:          # the document links (D9): pack document ids and a relationship's name only
+        problems += _pack.link_problems(pack_dir)
+    problems += base_file_problems(pack_dir)
+    problems += [p for f in listed for p in parquet_metadata_problems(pack_dir / f, f)]
+    problems += article_stats_problems(m)
+    if problems:
+        more = f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""
+        raise DistributionError(f"{name}: a published pack holds the documents' metadata and, in its article-level "
+                                "files, only ids, numbers, codes and dates: never text from the documents' bodies "
+                                "(NOTICE.md); such a pack is never published: " + "; ".join(problems[:5]) + more)
+
+
+# ------------------------------------------------------------------------------------------ the text guard
+# The columns of the base files (pack.build_pack writes exactly these; an adopter's metadata columns are refused
+# above, with their format). A column outside them could carry anything, so it never travels.
+BASE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "documents.parquet": _pack.DOC_COLUMNS,
+    "events.parquet": _pack.EVENT_COLUMNS,
+    "articles.parquet": ("article_id", "doc_id", "article_no", "segment", "heading", "position"),
+}
+# Columns that would hold text quoted from the documents' bodies and that a published pack keeps empty: ViLeOn's
+# evidence sentences (only with --evidence, refused above) and article headings (always null since 0.3).
+EMPTY_COLUMNS = (("events.parquet", "evidence"), ("articles.parquet", "heading"))
+FOOTER_KEYS = frozenset({"ARROW:schema"})     # what polars and pyarrow write; nothing else travels in a footer
+_STATS_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
+_STATS_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")     # a code, a method, a shard name (article_events.FORMS)
+_DOC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")        # a pack doc id ("vbpl:" and a UUID included)
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")         # an exception's class
+MAX_SCHEMA_ENTRIES = 100_000      # vector entries the schema reader walks in all (a pack's schema has a few dozen)
+
+
+def listing_problems(listed: list[str]) -> list[str]:
+    """Why a manifest's file list is not a pack's (empty when it is): every base file, both article-level files or
+    neither, the document links or not, and nothing else (a texts shard or a note listed by hand would travel whole)."""
+    problems = []
+    if other := sorted(set(listed) - set(_pack.FILES) - set(_pack.OPTIONAL_FILES) - {_pack.LINKS_FILE}):
+        problems.append(f"the manifest lists file(s) that are not pack files: {', '.join(other)}")
+    if missing := [f for f in _pack.FILES if f not in listed]:
+        problems.append(f"the manifest does not list {', '.join(missing)}")
+    articles = [f for f in _pack.OPTIONAL_FILES if f in listed]
+    if len(articles) == 1:
+        problems.append(f"the manifest lists {articles[0]} without the other article-level file: the two come "
+                        "together (no fused profile loads one alone)")
+    return problems
+
+
+def base_file_problems(pack_dir: Path) -> list[str]:
+    """Columns outside the base files' contract, and text in the columns a published pack keeps empty. Messages name
+    files, columns and counts, never a value."""
+    import polars as pl
+
+    problems = []
+    for f, allowed in BASE_COLUMNS.items():
+        try:
+            schema = pl.read_parquet_schema(pack_dir / f)
+        except (pl.exceptions.PolarsError, OSError) as e:
+            problems.append(f"{f}: cannot be read ({type(e).__name__})")
+            continue
+        if outside := [c for c in schema if c not in allowed]:
+            problems.append(f"{f}: column(s) outside the pack's contract: {', '.join(outside)}")
+        for file, column in EMPTY_COLUMNS:
+            if file == f and column in schema:
+                col = pl.read_parquet(pack_dir / f, columns=[column])[column]
+                if filled := col.len() - col.null_count():
+                    problems.append(f"{f}: {filled:,} value(s) in {column}, which a published pack keeps empty (text "
+                                    "quoted from the documents)")
+    return problems
+
+
+def article_stats_problems(m: dict[str, Any]) -> list[str]:
+    """The manifest's ``stats.articles`` (it travels with the pack): every key a code, every string a code, a method,
+    a shard name or "<doc id>: <exception class>" (what the builder writes), every other value a number, a flag or
+    empty. Messages name the path, never the value."""
+    problems: list[str] = []
+
+    def walk(x: Any, path: str) -> None:
+        if len(problems) >= 20:
+            return
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if not (isinstance(k, str) and _STATS_KEY.fullmatch(k)):
+                    problems.append(f"manifest stats.articles: a key of {path} is not a code")
+                    continue
+                walk(v, f"{path}.{k}")
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, path)
+        elif isinstance(x, str):
+            head, sep, tail = x.partition(": ")
+            if not (_STATS_CODE.fullmatch(x) or sep and _DOC_ID.fullmatch(head) and _IDENTIFIER.fullmatch(tail)):
+                problems.append(f"manifest stats.articles: {path} holds a string that is not a code")
+        elif not (x is None or isinstance(x, bool | int | float)):
+            problems.append(f"manifest stats.articles: {path} holds a {type(x).__name__}")
+
+    walk((m.get("stats") or {}).get("articles") or {}, "stats.articles")
+    return problems
+
+
+def parquet_metadata_problems(path: Path, name: str) -> list[str]:
+    """Text a parquet file carries beside its values: footer key-value metadata other than the Arrow schema, and
+    metadata in that schema (on the schema or any field). polars and pyarrow write neither for a pack's columns."""
+    import polars as pl
+
+    if not name.endswith(".parquet"):
+        return []
+    try:
+        footer = pl.read_parquet_metadata(path)
+    except (pl.exceptions.PolarsError, OSError) as e:
+        return [f"{name}: its footer cannot be read ({type(e).__name__})"]
+    problems = []
+    if other := sorted(k for k in footer if k not in FOOTER_KEYS):
+        problems.append(f"{name}: {len(other):,} footer metadata key(s) besides the Arrow schema")
+    if "ARROW:schema" in footer:
+        try:
+            found = arrow_schema_metadata(footer["ARROW:schema"])
+        except ValueError as e:
+            problems.append(f"{name}: its Arrow schema cannot be read to check it ({e})")
+        else:
+            if found:
+                where = sorted({w for w, _ in found})
+                problems.append(f"{name}: metadata in its Arrow schema ({len(found):,} key(s), on "
+                                f"{', '.join(where[:5])}{' …' if len(where) > 5 else ''})")
+    return problems
+
+
+def arrow_schema_metadata(encoded: str) -> list[tuple[str, str]]:
+    """``(where, key)`` of every custom metadata entry of an Arrow IPC schema message as parquet stores it (base64,
+    the ``ARROW:schema`` footer key): on the message, on the schema, on any field (children too). A minimal reader
+    of the flatbuffer (Message.fbs, Schema.fbs), standard library only; ValueError when it is not one."""
+    import base64
+    import binascii
+    import struct
+
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("not base64") from None
+    if raw[:4] == b"\xff\xff\xff\xff":                  # the continuation marker, then the length
+        start = 8
+        length = struct.unpack_from("<i", raw, 4)[0] if len(raw) >= 8 else -1
+    else:                                               # the format before the marker: the length first
+        start = 4
+        length = struct.unpack_from("<i", raw, 0)[0] if len(raw) >= 4 else -1
+    if length <= 0 or start + length > len(raw):
+        raise ValueError("bad message length")
+    buf = raw[start:start + length]
+
+    def u(fmt: str, at: int) -> int:
+        size = struct.calcsize(fmt)
+        if at < 0 or at + size > len(buf):
+            raise ValueError("offset out of range")
+        return int(struct.unpack_from(fmt, buf, at)[0])
+
+    def field(table: int, n: int) -> int | None:
+        vt = table - u("<i", table)
+        vsize = u("<H", vt)
+        if vsize < 4 or 4 + 2 * n + 2 > vsize:
+            return None
+        off = u("<H", vt + 4 + 2 * n)
+        return table + off if off else None
+
+    def ref(at: int) -> int:
+        return at + u("<I", at)
+
+    def string(at: int) -> str:
+        s = ref(at)
+        n = u("<I", s)
+        if s + 4 + n > len(buf):
+            raise ValueError("string out of range")
+        try:
+            return buf[s + 4:s + 4 + n].decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("a string is not UTF-8") from None
+
+    # Flatbuffer vectors may point at one table twice: each table is read once and the whole walk is bounded, so a
+    # crafted footer whose fields share their children costs linear work, not 2^depth (RP-14, D15).
+    budget = [MAX_SCHEMA_ENTRIES]
+
+    def tables(at: int) -> list[int]:
+        v = ref(at)
+        n = u("<I", v)
+        if n > 100_000:
+            raise ValueError("too many entries")
+        budget[0] -= n
+        if budget[0] < 0:
+            raise ValueError("too many entries")
+        return [ref(v + 4 + 4 * i) for i in range(n)]
+
+    out: list[tuple[str, str]] = []
+    seen: set[int] = set()            # tables (fields, key-value entries) already read
+    strings: dict[int, str] = {}      # strings already decoded, by offset
+
+    def text(at: int) -> str:
+        if at not in strings:
+            strings[at] = string(at)
+        return strings[at]
+
+    def kvs(table: int, n: int, where: str) -> None:
+        at = field(table, n)
+        for kv in tables(at) if at is not None else []:
+            if kv in seen:
+                continue
+            seen.add(kv)
+            key = field(kv, 0)
+            out.append((where, text(key) if key is not None else ""))
+
+    def fields(table: int, n: int, depth: int) -> None:
+        at = field(table, n)
+        if at is None:
+            return
+        if depth > 32:
+            raise ValueError("fields nested too deep")
+        for f in tables(at):
+            if f in seen:
+                continue
+            seen.add(f)
+            name_at = field(f, 0)
+            kvs(f, 6, f"field {text(name_at) if name_at is not None else '?'}")
+            fields(f, 5, depth + 1)
+
+    message = ref(0)
+    kvs(message, 4, "the message")
+    header_type, header = field(message, 1), field(message, 2)
+    if header_type is None or header is None or u("<B", header_type) != 1:
+        raise ValueError("not a schema message")
+    schema = ref(header)
+    kvs(schema, 2, "the schema")
+    fields(schema, 1, 0)
+    return out
 
 
 def write_release(pack_dir: str | Path, out_dir: str | Path) -> list[Path]:
@@ -418,10 +694,14 @@ def pull(name: str, *, base: str | None = None, packs_dir: str | Path | None = N
         manifest = json.loads(manifest_bytes)
     except json.JSONDecodeError as e:
         raise DistributionError(f"{name}: the published manifest is not valid JSON ({e})") from None
-    if manifest.get("name") != name:
-        raise DistributionError(f"{name}: the published manifest names {manifest.get('name')!r}")
+    if not isinstance(manifest, dict) or manifest.get("name") != name:
+        shown = manifest.get("name") if isinstance(manifest, dict) else None
+        raise DistributionError(f"{name}: the published manifest names {shown!r}")
     if problem := format_problem(manifest):
         raise DistributionError(f"{name}: {problem}")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not all(isinstance(f, str) and isinstance(d, str) for f, d in files.items()):
+        raise DistributionError(f"{name}: the published manifest does not list its files with their checksums")
     final = root / name
     if final.exists() and not force:
         same = (final / "manifest.json").is_file() and (final / "manifest.json").read_bytes() == manifest_bytes
@@ -442,7 +722,8 @@ def pull(name: str, *, base: str | None = None, packs_dir: str | Path | None = N
         if got != expected:
             raise DistributionError(f"{name}: the archive's sha256 is {got}, the registry says {expected}")
         staged = tmp / "pack"
-        _safe_extract(archive, staged, name)
+        _safe_extract(archive, staged, name, max_bytes=max_bytes,
+                      expected=frozenset(_pack_files(staged, manifest)))
         if not (staged / "manifest.json").is_file() or (staged / "manifest.json").read_bytes() != manifest_bytes:
             raise DistributionError(f"{name}: the archive's manifest differs from the published manifest")
         expected_files = set(_pack_files(staged, manifest))

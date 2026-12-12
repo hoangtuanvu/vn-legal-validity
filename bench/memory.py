@@ -1,16 +1,16 @@
 """Memory and load time of ValidityIndex.load in this process.
 
-    VN_LEGAL_VALIDITY_PACK=<pack> uv run python bench/memory.py [--settle 20]
+    VN_LEGAL_VALIDITY_PACK=<pack> uv run python bench/memory.py [--settle 20] [--polars-defaults]
 
 Linux reads VmRSS/VmHWM from /proc; elsewhere RSS comes from `ps` and the peak from getrusage. ``--settle``
-waits that many seconds and measures again: allocators return freed pages late, and the settled number is what
-a long-running service holds. Measured 2026-12-09 (fused pack, 169,632 documents, python:3.12-slim, polars 2.2):
+waits that many seconds and measures again. The process gives polars' freed memory back at once, as the service does
+(vn_legal_validity/_allocator.py); ``--polars-defaults`` keeps polars' own allocator options, as a library user's process
+does unless it sets ``_RJEM_MALLOC_CONF``. Measured 2026-12-11 in Linux containers with 18 CPUs (python:3.12-slim,
+polars 2.2; docs/requirements.md has the containers' limits):
 
-- normal machine load: load 1.3 s, peak ~570 MiB, settled ~360 MiB (before the compact layout: 2.05 s, 1,050 MiB,
-  731 MiB);
-- the same code on a busy machine (load average ~8): peak up to ~810 MiB, settled ~585 MiB: polars decodes on one
-  thread per CPU and each thread's allocator arena keeps what it freed for a while;
-- ``POLARS_MAX_THREADS=1`` (a deployment knob for memory-tight pods): load 2.7 s, peak 533 MiB, settled 298 MiB.
+- Layer 1 pack (169,632 documents): settled ~316 MiB, peak ~400 MiB; with polars' defaults ~340 MiB and ~560-575 MiB;
+- the same documents with 82,595 article events: settled ~331 MiB, peak ~400 MiB; with polars' defaults ~390 MiB
+  and ~600-610 MiB (the defaults keep what polars' ~60 threads freed while loading; fewer CPUs keep less).
 """
 
 from __future__ import annotations
@@ -40,8 +40,11 @@ def main() -> int:
     ap.add_argument("--pack", default=None)
     ap.add_argument("--profile", default=None)
     ap.add_argument("--settle", type=float, default=0.0, help="seconds to wait before measuring again")
+    ap.add_argument("--polars-defaults", action="store_true", help="keep polars' own allocator options")
     args = ap.parse_args()
     t0 = time.perf_counter()
+    if not args.polars_defaults:
+        from vn_legal_validity import _allocator  # noqa: F401  (before polars: as the service does)
     from vn_legal_validity.index import ValidityIndex
 
     idx = ValidityIndex.load(args.pack, profile=args.profile)

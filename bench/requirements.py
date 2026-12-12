@@ -4,6 +4,10 @@
     # the REST service in its image, under Docker memory and CPU limits (no swap):
     python bench/requirements.py service --image vn-legal-validity:bench --pack <pack dir> \\
         --memory 256 384 512 768 1024 --cpus 1 --threads default 1 --out out/req-service.json
+    # the smallest limit (32 MiB steps) that loads and serves, and with --reload survives a hot reload, each
+    # confirmed twice more; --cpus 0: no CPU limit (the container sees every CPU of the host):
+    python bench/requirements.py floor --image vn-legal-validity:bench --pack <pack dir> --from 352 --cpus 0 \\
+        --reload --out out/req-floor.json
     # the library and the CLI in a fresh venv per interpreter, installed from a wheel:
     python bench/requirements.py library --python 3.11 3.13 --wheel dist/<wheel> --pack <pack dir> \\
         --out out/req-library.json
@@ -11,7 +15,10 @@
 ``service`` starts one container per configuration, waits for /readyz, lets the process settle, reads its resident
 memory from /metrics and the container's peak from its cgroup, runs bench/loadtest.py's load (/v1/state and
 /v1/check at concurrency 1 and 4), then records whether the kernel killed it (OOM) and its exit code. Every
-container it starts is removed. ``library`` creates a venv per interpreter (``uv python find``), pip-installs the
+container it starts is removed. ``floor`` repeats ``service`` up a ladder of limits until one passes ``--confirm``
+more times: the floors in docs/requirements.md and footprint.py. ``--env KEY=VALUE`` passes a variable to the
+containers (e.g. ``_RJEM_MALLOC_CONF``, which the service sets itself when unset: vn_legal_validity/_allocator.py).
+``library`` creates a venv per interpreter (``uv python find``), pip-installs the
 wheel (core, then with every extra), and measures sizes, install time, pack load time and RSS (bench/memory.py),
 and the CLI's cold start.
 """
@@ -96,13 +103,19 @@ def _reloads(metrics: str) -> dict[str, float]:
 
 
 def measure_service(image: str, pack: Path, memory: int, cpus: float, threads: str | None, port: int,
-                    settle: float, seconds: float, ready_timeout: float, reload: bool = False) -> dict[str, Any]:
+                    settle: float, seconds: float, ready_timeout: float, reload: bool = False,
+                    env: list[str] | None = None) -> dict[str, Any]:
     name = f"vv-req-{os.getpid()}-{port}"
     cmd = ["docker", "run", "-d", "--name", name, "--memory", f"{memory}m", "--memory-swap", f"{memory}m",
-           "--cpus", str(cpus), "--user", "123456:0", "-p", f"127.0.0.1:{port}:8080",
-           "-v", f"{pack}:/packs/current:ro"]
+           "--user", "123456:0", "-p", f"127.0.0.1:{port}:8080", "-v", f"{pack}:/packs/current:ro"]
+    if cpus:                                        # 0: no CPU limit, the container sees every CPU of the host
+        cmd += ["--cpus", str(cpus)]
     if threads:
         cmd += ["-e", f"POLARS_MAX_THREADS={threads}"]
+    for e in env or ():
+        cmd += ["-e", e]
+    if reload:                                      # the floor of the reload itself, not the guard's refusal
+        cmd += ["-e", "VN_LEGAL_VALIDITY_RELOAD_GUARD=0"]
     row: dict[str, Any] = {"memory_mib": memory, "cpus": cpus, "polars_threads": threads or "default"}
     started = _sh(*cmd, image)
     if started.returncode != 0:
@@ -172,7 +185,7 @@ def service(args: argparse.Namespace) -> dict[str, Any]:
             for memory in args.memory:
                 row = measure_service(args.image, Path(args.pack).resolve(), memory, cpus,
                                       None if threads == "default" else threads, port, args.settle, args.seconds,
-                                      args.ready_timeout, reload=args.reload)
+                                      args.ready_timeout, reload=args.reload, env=args.env)
                 port += 1
                 rows.append(row)
                 print(_service_line(row), flush=True)
@@ -194,6 +207,36 @@ def _service_line(r: dict[str, Any]) -> str:
             f"check c1 {lt('check', 1)} c4 {lt('check', 4)}"
             + (f" | reload ok {r.get('reload_ok')} {r.get('reload_s') or '-'}s rss {r.get('rss_after_reload_mib') or '-'}"
                f" peak {r.get('container_peak_after_reload_mib') or '-'}" if "reload_ok" in r else ""))
+
+
+def _passed(row: dict[str, Any], reload: bool) -> bool:
+    load = row.get("load") or []
+    return (bool(row.get("ready")) and not row.get("oom_killed") and bool(row.get("running"))
+            and all(x.get("requests") and not x.get("errors") for x in load) and (not reload or bool(row.get("reload_ok"))))
+
+
+def floor(args: argparse.Namespace) -> dict[str, Any]:
+    """The smallest limit (``--step`` MiB steps from ``--from``) at which the service passes ``1 + --confirm`` times in
+    a row; a limit that fails once is passed over. Start below the floor: a first limit that passes proves nothing."""
+    env, rows = environment(args.image), []
+    port, limit, found, highest_fail = args.port_base, args.start, None, None
+    while limit <= args.to and found is None:
+        for i in range(1 + args.confirm):
+            row = measure_service(args.image, Path(args.pack).resolve(), limit, args.cpus, None, port, args.settle,
+                                  args.seconds, args.ready_timeout, reload=args.reload, env=args.env)
+            port += 1
+            row["passed"] = _passed(row, args.reload)
+            rows.append(row)
+            print(_service_line(row) + f" | {'PASS' if row['passed'] else 'fail'} #{i}", flush=True)
+            if not row["passed"]:
+                highest_fail = limit
+                break
+        else:
+            found = limit
+        limit += args.step
+    return {"mode": "floor", "measured_at": time.strftime("%Y-%m-%d"), "environment": env, "pack": str(args.pack),
+            "cpus": args.cpus, "env": args.env, "reload": args.reload, "floor_mib": found,
+            "highest_fail_mib": highest_fail, "rows": rows}
 
 
 # ----------------------------------------------------------------------------------------------- library mode
@@ -271,24 +314,40 @@ def main() -> int:
     s.add_argument("--image", required=True)
     s.add_argument("--pack", required=True)
     s.add_argument("--memory", type=int, nargs="+", default=[256, 384, 512, 768, 1024], help="MiB limits")
-    s.add_argument("--cpus", type=float, nargs="+", default=[1.0])
+    s.add_argument("--cpus", type=float, nargs="+", default=[1.0], help="0: no CPU limit")
     s.add_argument("--threads", nargs="+", default=["default", "1"], help="POLARS_MAX_THREADS values")
     s.add_argument("--settle", type=float, default=15.0)
     s.add_argument("--seconds", type=float, default=4.0, help="per endpoint and concurrency")
     s.add_argument("--ready-timeout", type=float, default=120.0)
     s.add_argument("--port-base", type=int, default=18200)
     s.add_argument("--reload", action="store_true", help="after the load, SIGHUP a hot reload and measure it")
+    s.add_argument("--env", action="append", default=[], metavar="KEY=VALUE", help="a variable for the containers")
     s.add_argument("--out", default=None)
+    f = sub.add_parser("floor")
+    f.add_argument("--image", required=True)
+    f.add_argument("--pack", required=True)
+    f.add_argument("--from", dest="start", type=int, default=352, help="the first limit (MiB): below the floor")
+    f.add_argument("--to", type=int, default=1536)
+    f.add_argument("--step", type=int, default=32)
+    f.add_argument("--confirm", type=int, default=2, help="passes more at the same limit before it counts")
+    f.add_argument("--cpus", type=float, default=1.0, help="0: no CPU limit")
+    f.add_argument("--reload", action="store_true", help="the limit must also survive a hot reload")
+    f.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+    f.add_argument("--settle", type=float, default=5.0)
+    f.add_argument("--seconds", type=float, default=2.0, help="per endpoint and concurrency")
+    f.add_argument("--ready-timeout", type=float, default=120.0)
+    f.add_argument("--port-base", type=int, default=18300)
+    f.add_argument("--out", default=None)
     lib = sub.add_parser("library")
     lib.add_argument("--python", nargs="+", default=["3.11", "3.13"])
     lib.add_argument("--wheel", required=True)
     lib.add_argument("--pack", required=True)
     lib.add_argument("--out", default=None)
     args = ap.parse_args()
-    if args.mode == "service" and not shutil.which("docker"):
-        print("bench/requirements.py service: needs docker", file=sys.stderr)
+    if args.mode in ("service", "floor") and not shutil.which("docker"):
+        print(f"bench/requirements.py {args.mode}: needs docker", file=sys.stderr)
         return 2
-    result = service(args) if args.mode == "service" else library(args)
+    result = service(args) if args.mode == "service" else floor(args) if args.mode == "floor" else library(args)
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")

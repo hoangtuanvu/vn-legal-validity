@@ -1,7 +1,7 @@
 # Running vn-legal-validity in production
 
-Version 0.2.0. What runs, how to deploy and configure it, how to watch it, how to keep its data fresh and how to
-roll back.
+Version 0.4.0. (Not released yet: the latest release is 0.3.2.) What runs, how to deploy and configure it, how to
+watch it, how to keep its data fresh and how to roll back.
 
 ## 1. What runs
 
@@ -23,15 +23,18 @@ roll back.
 
 ## 3. Deploy on Kubernetes / OpenShift
 
-Chart: `deploy/helm/vn-legal-validity` (chart 0.2.0, appVersion 0.2.0).
+Chart: `deploy/helm/vn-legal-validity` (chart 0.4.0, appVersion 0.4.0). A release sets both to the package's version
+(docs/release.md, step 1).
 
 - Pack source: a PVC, or the init container pulling a pinned pack: `pack.name` and the sha256 of its
   `manifest.json`; a mismatch stops the pod before it serves.
 - Probes: liveness `/livez`, readiness `/readyz` (503 until the pack is loaded and its checksums verified).
 - Security context without `runAsUser`/`fsGroup` (OpenShift's restricted SCC assigns them).
 - Resources (measured, [requirements.md](requirements.md)): requests 512Mi, limit 1536Mi per container. The smallest
-  limit that starts and serves is 448 MiB; a hot reload needs a limit of at least 768 MiB (below it the reload guard
-  refuses the reload and the current pack keeps serving).
+  limit that starts and serves is 416 MiB; a hot reload needs a limit of at least 640 MiB, and 704 MiB with the
+  article-level files, where the reload guard counts them (below it the guard refuses the reload and the current pack
+  keeps serving). These hold on nodes whose transparent-huge-page mode is `always`, because the service turns huge
+  pages off for its own process; leave `VN_LEGAL_VALIDITY_THP` unset.
 - Optional: HPA (CPU), PodDisruptionBudget, NetworkPolicy, ServiceMonitor; the API tokens from a Secret mounted as
   a file; the admin token from a Secret key; image by digest.
 
@@ -46,7 +49,9 @@ Chart: `deploy/helm/vn-legal-validity` (chart 0.2.0, appVersion 0.2.0).
 | `VN_LEGAL_VALIDITY_PACK_URL` | pack pull/publish | registry base URL (no default: set it or pass `--url`) |
 | `VN_LEGAL_VALIDITY_PACK_TOKEN` / `VN_LEGAL_VALIDITY_GITLAB_TOKEN` / `CI_JOB_TOKEN` | pack pull/publish | registry token; sent only as a header to the registry's own origin, never printed |
 | `VN_LEGAL_VALIDITY_RELOAD_GUARD` | serve, mcp --http | `0` turns off the memory check before a hot reload (on by default) |
-| `POLARS_MAX_THREADS` | all | loader threads; `1` made no measurable difference in the container measurements |
+| `VN_LEGAL_VALIDITY_THP` | serve, mcp, doctor, CLI (Linux) | unset: transparent huge pages are off for the process (and the processes it starts; the host's setting is untouched). `system` (also `on`, `keep`, `1`, `true`, `yes`) keeps the host's setting: on a host whose mode is `always` the documented floors then fail (requirements.md §2.6) |
+| `POLARS_MAX_THREADS` | all | no effect on memory with polars 2.2 (it runs ~3 threads per CPU whatever this says) |
+| `_RJEM_MALLOC_CONF` | all | polars' allocator options. The services, `doctor` and the CLI set `dirty_decay_ms:0,muzzy_decay_ms:0` themselves (freed memory goes back at once) unless this is set; an operator's value wins, an empty one too (polars then keeps its defaults: `doctor` warns and counts ~160 MiB more). A library process sets it before Python starts, or keeps polars' defaults (~160 MiB more) |
 
 `serve` flags: `--host`, `--port`, `--pack`, `--profile`, `--watch`, `--log-format`, `--log-level`, `--limit-concurrency`,
 `--keep-alive-timeout`, `--graceful-timeout`, `--max-body-bytes`, `--no-docs`, `--print-openapi`,
@@ -105,12 +110,13 @@ agent upstream cites old law more often, or a new pack changed many states (chec
 ## 7. Capacity
 
 Measured on 2026-12-09 with the fused pack (169,632 documents), one process, auth on, 8 concurrent clients on an
-M-series laptop: `/v1/state` 2,295 requests/s (p99 7.5 ms), `/v1/check` with an 1,800-character answer 1,003
-requests/s (p99 13.4 ms). Memory: ~320 MiB once settled, ~580 MiB peak while loading, ~500 MiB after one hot
-reload. In a container limited to 1 CPU: `/v1/state` ~1,300-1,450 requests/s with 1 client and ~2,200 with 4;
-`/v1/check` ~650-800 and ~1,000. At 0.5 CPU it still serves, with p99 of 57-77 ms. Measure on the target nodes with
-`bench/loadtest.py`; minimum and recommended sizes per mode: [requirements.md](requirements.md). The service is
-stateless: scale out with replicas.
+M-series laptop: `/v1/state` 2,295 requests/s (p99 7.5 ms), `/v1/check` with an 1,800-character answer 1,003 requests/s
+(p99 13.4 ms). Memory (Linux containers, 2026-12-12, the host's transparent-huge-page mode `always`, huge pages off for
+the service's process): 314-317 MiB once settled (337-338 MiB with the article-level files), 452-467 MiB peak while
+loading, 490-549 MiB after one hot reload (598-600 MiB after three; requirements.md §2.1). In a container limited to 1
+CPU: `/v1/state` ~1,300-1,450 requests/s with 1 client and ~2,200 with 4; `/v1/check` ~650-800 and ~1,000. At 0.5 CPU it
+still serves, with p99 of 57-77 ms. Measure on the target nodes with `bench/loadtest.py`; minimum and recommended sizes
+per mode: [requirements.md](requirements.md). The service is stateless: scale out with replicas.
 
 ## 8. Pack lifecycle: freshness, rollout, rollback
 
@@ -149,9 +155,15 @@ By hand:
 - Not yet measured by a person: the verdicts of the fused pack. A stratified 200-row sheet (`audit-pack sample`)
   waits for a reviewer; `audit-pack score` gates on ≥ 95% precision for `ended` and `in_force`
   (docs/accuracy-audit.md). Until then, present verdicts as decision support with their sources, not as legal fact.
-- Known limits: validity is per document (an amended or partly repealed document sets `partial`; article-level
-  validity is not modelled); local decision numbers need the issuer; 1,168 documents are `conflict` and 6.4% are
-  `unknown`; both are shown as such, never as "in force".
+- Article level and the document-level rules of 0.4.0, on the 2026-12 build: 578 of 586 verdicts audited on real
+  data against the amending acts' texts and the official records are right or a caution (0.986 [0.973, 0.993],
+  Wilson 95%; judged by the release's audits, not by a lawyer): `article_repealed` 142/144, a verified ok 62/62,
+  `phantom_article` 108/108; the rules beside the statuses 118/121 (docs/design.md §5.3, §11.4).
+- Known limits: a partly changed document stays `in_force` with `partial`; since 0.4.0 a cited article of it gets its
+  own verdict (docs/design.md §11), known article by article for about a third of such documents (a pack built with
+  the article files) and a caution otherwise; local decision numbers need the issuer. On the 2026-12 build, 2,784 of
+  169,634 documents are `conflict` and 10,503 are `unknown` on 2026-12-09; both are shown as such, never as "in
+  force".
 
 ## 10. Upgrades and compatibility
 

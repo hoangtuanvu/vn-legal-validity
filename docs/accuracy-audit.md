@@ -18,6 +18,11 @@ The sample is stratified by state, source (vileon, vbpl, both, metadata) and sco
 The same seed always gives the same sheet. The file is UTF-8 with a byte-order mark, so a spreadsheet app shows the
 Vietnamese correctly. `out/` is gitignored, and the sheet stays local.
 
+In the fused profiles a document of an act stored as several pack documents (docs/design.md §11.7) shows the act's
+state, `start`, `end` and sources, so its row agrees with every document of the act. A `conflict` that a vbpl.vn
+repeal link makes (docs/design.md §5.3) shows the link among the row's sources (`relationship:Bãi bỏ`): check the
+repealing act's text for what it repeals; part of the act only is still `correct` for `conflict`.
+
 ## 2. Review each row
 
 1. Search the number from `lookup_hint` on vbpl.vn (Cơ sở dữ liệu quốc gia về pháp luật) and open the document.

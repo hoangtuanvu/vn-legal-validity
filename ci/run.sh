@@ -9,8 +9,9 @@
 #   ci/run.sh helm        helm lint and template of deploy/helm/vn-legal-validity
 #   ci/run.sh secrets     no key-shaped string in a tracked file
 #   ci/run.sh refresh     scheduled data refresh (docs/updates.md): upstream newer than the `stable` pack? Then fetch
-#                         the inputs, build, diff, gate against stable and publish to `latest`; with
-#                         AUTO_PROMOTE=1 also promote to `stable` when the change is normal (exit 4 if not)
+#                         the inputs (the texts too when stable has the article level), build, diff, gate against
+#                         stable and publish to `latest`; with AUTO_PROMOTE=1 also promote to `stable` when the change
+#                         is normal (exit 4 if not)
 #   ci/run.sh promote     move `stable` to the pack `latest` names (the manual promote-stable job: a person's step)
 #
 # Tests use synthetic data only: the ones that need the real pack skip without it.
@@ -70,11 +71,16 @@ case "$target" in
       echo "refresh: the stable pack is up to date with upstream"
       exit 0
     fi
+    # a stable pack built with the texts (Layer 2): the texts are fetched too, at the revision `pack upstream` pinned,
+    # each shard checked against its sha256 ($TEXTS_CACHE_DIR keeps them between runs), and the rebuild keeps the
+    # article level, so the gate compares like with like
     python3 ci/fetch_inputs.py --upstream artifacts/upstream.json --out work/inputs
     # shellcheck disable=SC1091  # written by ci/fetch_inputs.py from validated values only
     . work/inputs/build.env
     uv run --frozen vn-legal-validity pack build --vileon work/inputs/kg --vbpl work/inputs/vbpl \
-      --vbpl-revision "$VBPL_REVISION" --vbpl-as-of "$VBPL_AS_OF" --out work/packs > artifacts/built.txt
+      --vbpl-revision "$VBPL_REVISION" --vbpl-as-of "$VBPL_AS_OF" \
+      ${TEXTS_REVISION:+--texts "work/inputs/texts/$TEXTS_REVISION" --texts-revision "$TEXTS_REVISION"} \
+      --out work/packs > artifacts/built.txt
     new="$(tail -n 1 artifacts/built.txt)"
     uv run --frozen vn-legal-validity pack diff "$stable" "$new" --out artifacts/diff.md \
       --id-map artifacts/id-map.csv --changed-ids artifacts/changed-ids.csv
@@ -87,7 +93,9 @@ case "$target" in
       # stable without a person only for a normal change (docs/updates.md); exit 4 = "needs a person": the manual
       # promote-stable job stays, and the job is allowed to fail with that code only
       auto=(--max-flip-share "${AUTO_MAX_FLIP_SHARE:-0.005}" --max-new-conflicts "${AUTO_MAX_NEW_CONFLICTS:-20}"
-            --max-removed-share "${AUTO_MAX_REMOVED_SHARE:-0}")
+            --max-removed-share "${AUTO_MAX_REMOVED_SHARE:-0}"
+            --max-article-removed-share "${AUTO_MAX_ARTICLE_REMOVED_SHARE:-0.005}"
+            --max-parsed-lost-share "${AUTO_MAX_PARSED_LOST_SHARE:-0.005}")
       if [ "${AUTO_ALLOW_DRIFT_WARNINGS:-0}" = "1" ]; then auto+=(--allow-drift-warnings); fi
       set +e
       uv run --frozen vn-legal-validity pack promote "$(basename "$new")" --channel stable --auto \

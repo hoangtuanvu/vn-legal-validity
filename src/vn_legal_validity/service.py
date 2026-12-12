@@ -35,7 +35,8 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from vn_legal_validity import __version__, footprint, freshness, sysinfo
+# _allocator comes before anything that imports polars (freshness, the index): it sets polars' allocator options
+from vn_legal_validity import __version__, _allocator, footprint, freshness, sysinfo
 
 API_TOKENS_ENV = "VN_LEGAL_VALIDITY_API_TOKENS"
 API_TOKENS_FILE_ENV = "VN_LEGAL_VALIDITY_API_TOKENS_FILE"
@@ -264,7 +265,8 @@ class Metrics:
             hist.append(f"vn_legal_validity_request_duration_seconds_count{_labels(route=route)} {running}")
         metric("vn_legal_validity_request_duration_seconds", "histogram", "HTTP request latency by route template.", hist)
         metric("vn_legal_validity_citations_total", "counter", "Citations checked, by flag (stale ones: ended, not_issued, "
-               "suspended).", [f"vn_legal_validity_citations_total{_labels(flag=f)} {n}" for f, n in sorted(flags.items())])
+               "suspended, article_repealed; cautions: article_amended, article_unverified).",
+               [f"vn_legal_validity_citations_total{_labels(flag=f)} {n}" for f, n in sorted(flags.items())])
         metric("vn_legal_validity_resolutions_total", "counter", "References resolved, by route (REST route or MCP tool) "
                "and outcome: resolved, ambiguous, not_found, no_reference. A falling resolved share usually means the "
                "corpus or crawler changed how it writes references.",
@@ -408,9 +410,9 @@ RELOAD_GUARD_ENV = "VN_LEGAL_VALIDITY_RELOAD_GUARD"
 def reload_headroom_problem(pack_ref: str | None) -> str | None:
     """Why a hot reload would not fit in the container's memory limit, or None (also when that cannot be told).
 
-    A reload holds two packs for a moment. Measured (footprint.py): with a 512 MiB or 640 MiB limit the kernel killed
-    the whole service during a reload; refusing it keeps the current pack serving. ``VN_LEGAL_VALIDITY_RELOAD_GUARD=0``
-    turns the check off."""
+    A reload holds two packs for a moment; what it adds is measured (footprint.py) and grows with the pack's documents
+    and article events. Below it the kernel kills the whole service during the reload; refusing it keeps the current
+    pack serving. ``VN_LEGAL_VALIDITY_RELOAD_GUARD=0`` turns the check off."""
     if os.environ.get(RELOAD_GUARD_ENV, "1").strip().lower() in ("0", "off", "false", "no"):
         return None
     limit, rss = sysinfo.cgroup_memory_limit_mib(), _rss_bytes()
@@ -419,12 +421,12 @@ def reload_headroom_problem(pack_ref: str | None) -> str | None:
     try:
         from vn_legal_validity.pack import find_pack
 
-        size = footprint.pack_mib(find_pack(pack_ref))
+        size = footprint.pack_size(find_pack(pack_ref))
     except Exception:            # the loader reports a missing or unreadable pack itself
         return None
     if size is None:
         return None
-    in_use, need = rss // 2**20, footprint.reload_extra_mib(size)
+    in_use, need = rss // 2**20, footprint.reload_extra_mib(size, tuned=_allocator.tuned())
     if in_use + need <= limit:
         return None
     return (f"not enough memory for a hot reload: the limit is {limit:,} MiB, {in_use:,} MiB are in use and loading "
@@ -441,7 +443,7 @@ def release_memory() -> None:
         import ctypes
 
         ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except (OSError, AttributeError):    # not glibc (macOS, musl): nothing to trim
+    except (ImportError, OSError, AttributeError):    # not glibc (macOS, musl), or a Python without ctypes
         pass
 
 
@@ -456,6 +458,7 @@ def holder_for(index: Any, pack_ref: str | None, profile: str | None) -> IndexHo
         problems = verify(Path(pack_dir))
         if problems:
             raise PackError(f"{pack_dir}: " + "; ".join(problems))
+    release_memory()            # what loading the pack freed goes back to the OS before the service starts answering
     return IndexHolder(index, loader=lambda ref: ValidityIndex.load(ref, profile=profile, verify=True),
                        pack_ref=pack_ref or (str(pack_dir) if pack_dir is not None else None), verified=True)
 

@@ -100,11 +100,18 @@ def _row(idx: Any, doc_id: str, state: str, on: str, stratum: str) -> dict[str, 
     current = idx.current_successors(doc_id, on)
     direct = [s for s, _, hops in idx.successor_tuples(doc_id) if hops == 1]
     succ = [idx.docs[s].label for s in (current or direct) if s in idx.docs]
+    # the D9 note (a vbpl.vn "Bãi bỏ" link that made the state a conflict) names its relationship among the sources
+    # (FIX4-DOCLEVEL-1); an index without D9 (profile vileon, another index) lists them as before
+    note = idx._judged(d, on)[1] if getattr(idx, "fused", False) and hasattr(idx, "_judged") else None
     sources = "; ".join(f"{s.source}:{s.field}={s.value}" + (f"@{s.as_of}" if s.as_of else "")
-                        for s in idx._sources(d))
+                        for s in (idx._sources(d, note) if note is not None else idx._sources(d)))
     number = d.number or ""
+    # The facts the state, the end and the sources are decided on: in the fused profiles, those of the act when the
+    # act is stored as several documents (docs/design.md §11.7), so the start agrees with them.
+    facts = idx._facts(d) if hasattr(idx, "_facts") else d
     return {"id": doc_id, "number": number, "type": d.doc_type or "", "issuer": d.issuer or "", "title": d.title or "",
-            "our_state": state, "start": idx._effective(d) or idx._issue(d) or "", "end": idx.end_date(doc_id) or "",
+            "our_state": state, "start": idx._effective(facts) or idx._issue(facts) or "",
+            "end": idx.end_date(doc_id) or "",
             "successors": "; ".join(succ), "sources": sources,
             "lookup_hint": f"tra cứu trên vbpl.vn: {number}" if number else f"tra cứu trên vbpl.vn: {d.title}",
             "verdict": "", "note": "", "on": on, "stratum": stratum}

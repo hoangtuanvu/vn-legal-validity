@@ -13,9 +13,14 @@ from vn_legal_validity.commands._index import dump
 from vn_legal_validity.dates import DateError
 from vn_legal_validity.pack import (
     ACTIVATE_MAX_METADATA_FLIP_SHARE,
+    ARTICLE_FILES_DROPPED,
+    AUTO_MAX_ARTICLE_REMOVED_SHARE,
     AUTO_MAX_FLIP_SHARE,
     AUTO_MAX_NEW_CONFLICTS,
+    AUTO_MAX_PARSED_LOST_SHARE,
     AUTO_MAX_REMOVED_SHARE,
+    MAX_ARTICLE_REMOVED_SHARE,
+    MAX_PARSED_LOST_SHARE,
     VBPL_AS_OF,
     VILEON_AS_OF,
     Overlay,
@@ -23,6 +28,9 @@ from vn_legal_validity.pack import (
     activate,
     activation_gate,
     active_pack,
+    article_files_dropped,
+    article_summary,
+    article_summary_text,
     auto_promotion_problems,
     build_overlay,
     build_pack,
@@ -58,12 +66,18 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
                    help="keep ViLeOn's evidence sentences (quoted document text): local packs only, never distribute")
     b.add_argument("--out", type=Path, help="packs directory (default: $VN_LEGAL_VALIDITY_PACKS or "
                    "~/.cache/vn-legal-validity/packs)")
-    b.add_argument("--name", help="pack name (default: vileon-<version>[+vbpl-<revision>])")
+    b.add_argument("--name", help="pack name (default: vileon-<version>[+vbpl-<revision7>][+art-<texts revision7>]"
+                                     "[+meta-<digest7>])")
     b.add_argument("--count-on", help="date of the per-state counts in the manifest (default: today)")
     b.add_argument("--metadata", type=Path, metavar="FILE", help="an adopter's own validity metadata (CSV, Parquet or "
                    "JSON Lines; docs/metadata-source.md): a third source, kept with the adopter")
     b.add_argument("--metadata-as-of", metavar="DATE", help="snapshot date of the metadata rows without an as_of")
     b.add_argument("--metadata-name", help="how the manifest names that source (default: the file name)")
+    b.add_argument("--texts", type=Path, metavar="DIR", help="the texts dataset (tmquan/thuvienphapluat-vn-vbpl, its "
+                   "documents-*.parquet shards): parse the amending documents into article-level change events "
+                   "(numbers, operation codes, dates; never text)")
+    b.add_argument("--texts-revision", metavar="REV", help="that dataset's revision (recorded; its first 7 characters "
+                   "name the pack); default: the folder's name when it is a Hugging Face snapshot folder")
     o = sub.add_parser("overlay", help="lay your own validity metadata over a built pack (no ViLeOn or vbpl.vn "
                        "sources needed); with --activate, gate it and point `current` at it (docs/adopter-guide.vi.md)")
     o.add_argument("base", help="the pack to lay it over (path or name; `current` stands for the pack it lies over)")
@@ -114,6 +128,12 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
     g.add_argument("--max-new-conflicts", type=int, help="most new conflicts (default: max(50, 10%% of OLD's))")
     g.add_argument("--max-removed-share", type=float, default=0.01, help="most documents that may disappear "
                    "(default 0.01)")
+    g.add_argument("--max-article-removed-share", type=float, default=MAX_ARTICLE_REMOVED_SHARE,
+                   help="with the article level in both packs: most of OLD's article events that may be missing from "
+                   "NEW, a moved date included (default %(default)s)")
+    g.add_argument("--max-parsed-lost-share", type=float, default=MAX_PARSED_LOST_SHARE,
+                   help="with the article level in both packs: most of OLD's amending pairs known article by article "
+                   "that NEW may no longer know (default %(default)s)")
     g.add_argument("--json", action="store_true")
     g.add_argument("--out", type=Path, help="also write the JSON report to this file")
     up = sub.add_parser("upstream", help="is upstream (ViLeOn, vbpl.vn) newer than the pack? exit 3 when an "
@@ -138,13 +158,18 @@ def run(args: argparse.Namespace, name: str) -> int:
             return _run_upstream(args)
         if args.action == "gate":
             report = gate_packs(args.old, args.new, on=args.on, max_flip_share=args.max_flip_share,
-                                max_new_conflicts=args.max_new_conflicts, max_removed_share=args.max_removed_share)
+                                max_new_conflicts=args.max_new_conflicts, max_removed_share=args.max_removed_share,
+                                max_article_removed_share=args.max_article_removed_share,
+                                max_parsed_lost_share=args.max_parsed_lost_share)
             if args.out:
                 args.out.parent.mkdir(parents=True, exist_ok=True)
                 args.out.write_text(dump(report) + "\n", encoding="utf-8")
             print(dump(report) if args.json else gate_text(report), end="\n" if args.json else "")
             return 0 if report["passed"] else 1
         if args.action == "build":
+            if usage := _texts_usage(args):
+                print(f"vn-legal-validity pack build: {usage}", file=sys.stderr)
+                return 2
             release = read_release(args.vileon)
             out = build_pack(vileon_dir=args.vileon, vbpl_dir=args.vbpl, out_dir=args.out, name=args.name,
                              vileon_version=args.vileon_version or release.get("version") or "2.0.0",
@@ -152,7 +177,8 @@ def run(args: argparse.Namespace, name: str) -> int:
                              vileon_commit=args.vileon_commit or release.get("commit"),
                              vbpl_as_of=args.vbpl_as_of, vbpl_revision=args.vbpl_revision, evidence=args.evidence,
                              count_on=args.count_on, metadata=args.metadata, metadata_as_of=args.metadata_as_of,
-                             metadata_name=args.metadata_name, log=lambda s: print(s, file=sys.stderr))
+                             metadata_name=args.metadata_name, texts_dir=args.texts,
+                             texts_revision=args.texts_revision, log=lambda s: print(s, file=sys.stderr))
             print(out)
             return 0
         if args.action == "diff":
@@ -183,9 +209,12 @@ def run(args: argparse.Namespace, name: str) -> int:
         print(f"  {freshness.text(est)}")
     for s in m.get("sources", []):
         print(f"  source {s['name']}: {s.get('dataset')} {s.get('version') or s.get('revision') or ''} · {s['licence']}")
+        if s.get("note"):
+            print(f"    {s['note']}")
     st = m.get("stats", {})
     if "crosswalk" in st:
         print(f"  crosswalk ViLeOn↔vbpl: {st['crosswalk']['total']:,}; vbpl events: {st.get('vbpl_events', 0):,}")
+    print(f"  article events: {_articles_line(pack, m)}")
     for r in m.get("relationship_kinds", []):
         if r["accepted"]:
             print(f"  vbpl '{r['relationship']}' → {r['mapped_kind']} (actor {r['actor']}, "
@@ -208,6 +237,33 @@ def run(args: argparse.Namespace, name: str) -> int:
     return 0 if not problems else 1
 
 
+def _articles_line(pack: Path, m: dict[str, Any]) -> str:
+    """The article-level coverage of a pack (article_summary), for `pack info`."""
+    try:
+        s = article_summary(pack, m)
+    except Exception as e:  # an unreadable file must not hide the rest of the info (`verify` names it)
+        return f"unreadable ({type(e).__name__}: {e})"
+    if s is not None:
+        return article_summary_text(s)
+    return ARTICLE_FILES_DROPPED if article_files_dropped(m) else \
+        "none (built without --texts: document-level validity only)"
+
+
+def _texts_usage(args: argparse.Namespace) -> str | None:
+    """A usage error of --texts / --texts-revision, before anything is read (exit 2)."""
+    if args.texts_revision and args.texts is None:
+        return "--texts-revision needs --texts"
+    if args.texts is None:
+        return None
+    from vn_legal_validity.article_events import texts_revision
+
+    try:
+        texts_revision(args.texts, args.texts_revision)
+    except PackError as e:
+        return str(e)
+    return None
+
+
 # ------------------------------------------------------------------------------------------ overlay / activate
 def _ref(pack_dir: Path) -> str:
     """How to name a pack in a command to copy: its name when it sits in the packs directory, else its path."""
@@ -215,7 +271,9 @@ def _ref(pack_dir: Path) -> str:
 
 
 def _metadata_line(stats: dict[str, Any]) -> str:
-    return (f"{stats.get('rows_used', 0):,} rows used, {stats.get('matched', 0):,} matched to the pack's documents, "
+    act = stats.get("matched_act_documents", 0)      # an act stored as several documents: its row reaches them all
+    return (f"{stats.get('rows_used', 0):,} rows used, {stats.get('matched', 0):,} matched to the pack's documents"
+            + (f" ({act:,} more documents of the same acts)" if act else "") + ", "
             f"{stats.get('metadata_only_documents', 0):,} new documents, {stats.get('successor_events', 0):,} "
             "replacements"
             + (f"; {stats['rows_without_number']:,} rows without a number skipped" if stats.get("rows_without_number")
@@ -387,6 +445,12 @@ def _add_distribution_parsers(sub: Any) -> None:
                     help="most new conflicts (default %(default)s)")
     pr.add_argument("--max-removed-share", type=float, default=AUTO_MAX_REMOVED_SHARE,
                     help="most removed documents, as a share (default %(default)s: any removal needs a person)")
+    pr.add_argument("--max-article-removed-share", type=float, default=AUTO_MAX_ARTICLE_REMOVED_SHARE,
+                    help="most of the article events that may be missing from the new pack, a moved date included "
+                    "(default %(default)s)")
+    pr.add_argument("--max-parsed-lost-share", type=float, default=AUTO_MAX_PARSED_LOST_SHARE,
+                    help="most of the amending pairs known article by article that the new pack may no longer know "
+                    "(default %(default)s)")
     pr.add_argument("--allow-drift-warnings", action="store_true",
                     help="promote even when the new pack's inputs had drift warnings (never with blocking drift)")
     ch = sub.add_parser("channels", help="the registry's channels and published packs")
@@ -414,7 +478,9 @@ def _auto_promotion_refused(args: argparse.Namespace, D: Any) -> int:
     problems = auto_promotion_problems(gate, name=name or "", max_flip_share=args.max_flip_share,
                                        max_new_conflicts=args.max_new_conflicts,
                                        max_removed_share=args.max_removed_share,
-                                       allow_drift_warnings=args.allow_drift_warnings)
+                                       allow_drift_warnings=args.allow_drift_warnings,
+                                       max_article_removed_share=args.max_article_removed_share,
+                                       max_parsed_lost_share=args.max_parsed_lost_share)
     if problems:
         print("vn-legal-validity pack promote: needs a person: " + "; ".join(problems), file=sys.stderr)
         return 4

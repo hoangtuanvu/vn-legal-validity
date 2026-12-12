@@ -109,7 +109,7 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
     parser.add_argument("--type-col", help="column holding the document type (loại văn bản)")
     parser.add_argument("--date-col", help="column holding the issue date; passed in the reference as 'ngày <date>'")
     parser.add_argument("--issuer-col", help="column holding the issuer (cơ quan ban hành): settles local numbers")
-    parser.add_argument("--on", help="date for the validity states, YYYY-MM-DD or D/M/YYYY (default: today)")
+    parser.add_argument("--on", help="date for the validity states, YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY (default: today)")
     parser.add_argument("--format", choices=("md", "json"), default="md", help="output format (default: md)")
     parser.add_argument("--out", help="write here (default: stdout)")
     _index.add_pack_argument(parser)

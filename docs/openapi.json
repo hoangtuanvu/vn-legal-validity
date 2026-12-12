@@ -3,7 +3,7 @@
   "info": {
     "title": "vn-legal-validity",
     "description": "Validity of Vietnamese legal documents on a date: state, successors, validity badges for search hits and citation checks for answers. Deterministic; nothing here is legal advice.",
-    "version": "0.1.0.dev0"
+    "version": "0.4.0"
   },
   "paths": {
     "/healthz": {
@@ -37,6 +37,26 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Pack V1 Pack Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
                 }
               }
             }
@@ -100,6 +120,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResolutionModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A date or a parameter that cannot be read (the detail says which)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
                 }
               }
             }
@@ -188,6 +238,63 @@
               ],
               "title": "On"
             }
+          },
+          {
+            "name": "article",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "an article number (6, 6a): adds its state",
+              "title": "Article"
+            },
+            "description": "an article number (6, 6a): adds its state"
+          },
+          {
+            "name": "clause",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "a clause of the article given by article, or named by ref (a clause without an article is 400)",
+              "title": "Clause"
+            },
+            "description": "a clause of the article given by article, or named by ref (a clause without an article is 400)"
+          },
+          {
+            "name": "point",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "a point of that clause, or of the article (a point without an article is 400)",
+              "title": "Point"
+            },
+            "description": "a point of that clause, or of the article (a point without an article is 400)"
           }
         ],
         "responses": {
@@ -197,6 +304,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LookupModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A date or a parameter that cannot be read (the detail says which)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown doc_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
                 }
               }
             }
@@ -243,6 +390,46 @@
               }
             }
           },
+          "400": {
+            "description": "A date or a parameter that cannot be read (the detail says which)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body over the service's limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -277,6 +464,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CitationReportModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A date or a parameter that cannot be read (the detail says which)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body over the service's limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
                 }
               }
             }
@@ -336,6 +563,36 @@
                     "$ref": "#/components/schemas/EventModel"
                   },
                   "title": "Response Changes V1 Changes Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A date or a parameter that cannot be read (the detail says which)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token (when the service runs with tokens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No pack loaded yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
                 }
               }
             }
@@ -428,6 +685,16 @@
           "rank": {
             "type": "integer",
             "title": "Rank"
+          },
+          "article_validity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArticleValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -439,6 +706,188 @@
           "rank"
         ],
         "title": "AnnotatedHitModel"
+      },
+      "ArticleChangeModel": {
+        "properties": {
+          "change_id": {
+            "type": "string",
+            "title": "Change Id"
+          },
+          "acting_doc_id": {
+            "type": "string",
+            "title": "Acting Doc Id"
+          },
+          "acting_label": {
+            "type": "string",
+            "title": "Acting Label"
+          },
+          "acting_article_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acting Article No"
+          },
+          "affected_doc_id": {
+            "type": "string",
+            "title": "Affected Doc Id"
+          },
+          "article_no": {
+            "type": "string",
+            "title": "Article No"
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "op": {
+            "type": "string",
+            "title": "Op"
+          },
+          "effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Date"
+          },
+          "attached": {
+            "type": "boolean",
+            "title": "Attached",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "change_id",
+          "acting_doc_id",
+          "acting_label",
+          "acting_article_no",
+          "affected_doc_id",
+          "article_no",
+          "clause",
+          "point",
+          "op",
+          "effective_date"
+        ],
+        "title": "ArticleChangeModel"
+      },
+      "ArticleValidityModel": {
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "article": {
+            "type": "string",
+            "title": "Article"
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "on": {
+            "type": "string",
+            "title": "On"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "in_force",
+              "amended",
+              "repealed",
+              "not_yet",
+              "absent",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "State"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ArticleChangeModel"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          },
+          "unparsed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unparsed"
+          },
+          "document": {
+            "$ref": "#/components/schemas/ValidityModel"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doc_id",
+          "article",
+          "clause",
+          "point",
+          "on",
+          "state",
+          "changes",
+          "complete",
+          "unparsed",
+          "document",
+          "text"
+        ],
+        "title": "ArticleValidityModel"
       },
       "CheckRequest": {
         "properties": {
@@ -516,7 +965,10 @@
               "ambiguous",
               "not_found",
               "phantom_article",
-              "superseded_mention"
+              "superseded_mention",
+              "article_repealed",
+              "article_amended",
+              "article_unverified"
             ],
             "title": "Flag"
           },
@@ -530,6 +982,38 @@
               }
             ],
             "title": "Suggestion"
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause"
+          },
+          "point": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Point"
+          },
+          "article_validity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArticleValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -576,6 +1060,11 @@
               }
             ],
             "title": "Repair Prompt"
+          },
+          "caution_count": {
+            "type": "integer",
+            "title": "Caution Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -587,6 +1076,19 @@
           "repair_prompt"
         ],
         "title": "CitationReportModel"
+      },
+      "ErrorModel": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorModel"
       },
       "EventModel": {
         "properties": {
@@ -673,6 +1175,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ValidityModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "article": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArticleValidityModel"
               },
               {
                 "type": "null"

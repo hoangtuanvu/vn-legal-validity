@@ -1,4 +1,4 @@
-"""check_answer, repair_prompt (§5.6) and the integrator's requirements: tool text, mentions, local issuers."""
+"""check_answer, repair_prompt (§5.6) and the first adopter's requirements: tool text, mentions, local issuers."""
 
 from __future__ import annotations
 
@@ -154,5 +154,7 @@ def test_phantom_articles_count_annexes_and_spare_amended_documents(idx_f) -> No
         return idx_f.check_answer(text, ON).citations[0].flag
 
     assert flag("Theo Điều 300 Bộ luật Lao động 45/2019/QH14, quy định mẫu được áp dụng.") == "ok"     # annex
-    assert flag("Theo Điều 7 Thông tư 4/2024/TT-BMA, quy định mẫu được áp dụng.") == "ok"   # amended: may be inserted
+    # amended: the article may have been inserted, so never phantom; v0.4 (Layer 1): the document was partly changed
+    # and the pack cannot tell what happened to the article, so a caution instead of v0.3's "ok"
+    assert flag("Theo Điều 7 Thông tư 4/2024/TT-BMA, quy định mẫu được áp dụng.") == "article_unverified"
     assert flag("Theo Điều 999 Bộ luật Lao động 45/2019/QH14, quy định mẫu được áp dụng.") == "phantom_article"

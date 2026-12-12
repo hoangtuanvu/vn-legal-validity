@@ -74,9 +74,10 @@ def test_needs_scale_with_the_pack_and_never_fall_below_the_base() -> None:
 
 
 def test_the_measured_limits_match_the_reload_measurements() -> None:
-    """Settled ~321 MiB plus a reload's extra: 640 MiB is not enough (it was OOM-killed), 768 MiB is."""
-    settled = 321
-    assert settled + footprint.RELOAD_EXTRA_MIB > 640
+    """The settled service plus a reload's extra: over the highest limit at which a reload was killed, within the
+    smallest that survived (Layer 1, footprint.py's measurements)."""
+    settled = footprint.MEASURED_SETTLED_MIB
+    assert settled + footprint.RELOAD_EXTRA_MIB > footprint.RELOAD_LIMIT_MIB - 32
     assert settled + footprint.RELOAD_EXTRA_MIB <= footprint.RELOAD_LIMIT_MIB
 
 
@@ -89,24 +90,30 @@ def _holder(tmp_path: Path):
 def test_a_reload_that_would_not_fit_is_refused_and_the_pack_keeps_serving(tmp_path, monkeypatch) -> None:
     from vn_legal_validity import service
 
+    settled = footprint.MEASURED_SETTLED_MIB
+    monkeypatch.setattr(service._allocator, "tuned", lambda: True)          # as in the service's own process
     monkeypatch.setattr(service.sysinfo, "cgroup_memory_limit_mib", lambda root=Path("/"): 512)
-    monkeypatch.setattr(service, "_rss_bytes", lambda: 321 * 2**20)
-    monkeypatch.setattr(service.footprint, "pack_mib", lambda d: footprint.MEASURED_PACK_MIB)
+    monkeypatch.setattr(service, "_rss_bytes", lambda: settled * 2**20)
+    monkeypatch.setattr(service.footprint, "pack_size", lambda d: footprint.PackSize(footprint.MEASURED_PACK_MIB,
+                                                                                      footprint.MEASURED_DOCUMENTS))
     monkeypatch.setattr("vn_legal_validity.pack.find_pack", lambda ref=None: Path(str(ref)))
     holder = _holder(tmp_path)
     before = holder.current
     result = holder.reload()
     assert result["ok"] is False and "not enough memory for a hot reload" in result["error"]
-    assert "704 MiB" in result["error"] and holder.current is before and holder.reloads == {"ok": 0, "error": 1}
+    raise_to = footprint.round_up(settled + footprint.RELOAD_EXTRA_MIB)
+    assert f"{raise_to:,} MiB" in result["error"] and holder.current is before and holder.reloads == {"ok": 0, "error": 1}
 
 
 def test_a_reload_that_fits_or_cannot_be_judged_goes_ahead(tmp_path, monkeypatch) -> None:
     from vn_legal_validity import service
 
-    monkeypatch.setattr(service, "_rss_bytes", lambda: 321 * 2**20)
-    monkeypatch.setattr(service.footprint, "pack_mib", lambda d: footprint.MEASURED_PACK_MIB)
+    monkeypatch.setattr(service._allocator, "tuned", lambda: True)
+    monkeypatch.setattr(service, "_rss_bytes", lambda: footprint.MEASURED_SETTLED_MIB * 2**20)
+    monkeypatch.setattr(service.footprint, "pack_size", lambda d: footprint.PackSize(footprint.MEASURED_PACK_MIB,
+                                                                                      footprint.MEASURED_DOCUMENTS))
     monkeypatch.setattr("vn_legal_validity.pack.find_pack", lambda ref=None: Path(str(ref)))
-    for limit in (1024, None):                               # enough, or no container limit at all
+    for limit in (footprint.RELOAD_LIMIT_MIB, None):         # enough, or no container limit at all
         monkeypatch.setattr(service.sysinfo, "cgroup_memory_limit_mib", lambda root=Path("/"), v=limit: v)
         assert _holder(tmp_path).reload()["ok"] is True
     monkeypatch.setattr(service.sysinfo, "cgroup_memory_limit_mib", lambda root=Path("/"): 512)

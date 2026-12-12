@@ -19,3 +19,5 @@ artifacts/
 out/
 # the scheduled refresh job's scratch folder (ci/run.sh refresh)
 work/
+# the CI jobs' uv cache (UV_CACHE_DIR): never in a source distribution
+.uv-cache/

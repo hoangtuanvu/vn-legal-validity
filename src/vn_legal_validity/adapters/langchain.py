@@ -23,7 +23,9 @@ answer (docs/design.md §6).
   (resolved / ambiguous / not_found / no_reference, plus ``hits``); ``on_report(report)`` receives each report for
   in-process monitoring (a failing callback is logged, never raised). ``on_stale``: "report" changes nothing else; "append_note" appends a Vietnamese note
   to the answer; "repair" sends one repair turn (``index.repair_prompt`` as a user message, then back to the model)
-  and, if the revised answer is still stale, appends the note. One repair per invocation, never more.
+  and, if the revised answer is still stale, appends the note. One repair per invocation, never more. Stale includes
+  a repealed article (``article_repealed``, v0.4). Cautions (``article_amended``, ``article_unverified``) never ask
+  for a repair; "append_note" and "repair" mention them in the note.
 
 Needs the ``langchain`` extra. The core never imports this module.
 """
@@ -44,6 +46,8 @@ except ImportError as e:  # pragma: no cover - exercised only without the extra
 
 from vn_legal_validity import dates as _dates
 from vn_legal_validity import resolutions as _resolutions
+from vn_legal_validity.adapters._common import NOT_YET_VI
+from vn_legal_validity.citations import unit_name
 from vn_legal_validity.types import AnnotatedHit, CitationReport, Policy, ValidityIndexProtocol
 
 log = logging.getLogger(__name__)
@@ -60,7 +64,11 @@ NOTE_HEAD = "Lưu ý về hiệu lực (kiểm tra tự động, tính tại ng�
 NOTE_TAIL = "Đề nghị đối chiếu văn bản đang có hiệu lực trước khi áp dụng."
 STALE_STATES = frozenset({"ended", "not_issued", "suspended"})
 FLAG_VI = {"ended": "đã hết hiệu lực", "not_issued": "chưa được ban hành vào ngày này",
-           "suspended": "đang bị ngưng hiệu lực", "phantom_article": "văn bản không có điều này"}
+           "suspended": "đang bị ngưng hiệu lực", "phantom_article": "văn bản không có điều này",
+           "article_repealed": "điều, khoản này đã bị bãi bỏ",
+           "article_amended": "cần lưu ý: điều, khoản này đã được sửa đổi, bổ sung",
+           "article_unverified": "cần lưu ý: văn bản đã được sửa đổi một phần, chưa xác định được điều, khoản này có "
+                                 "bị thay đổi không"}
 _ON_STALE = ("report", "append_note", "repair")
 _POLICIES = ("annotate_only", "demote", "filter")
 
@@ -105,7 +113,10 @@ def report_to_dict(report: CitationReport, *, after_repair: bool = False) -> dic
         "data_as_of": max((v.data_as_of for v in validities), default=None),
         "stale_data": any(v.stale_data for v in validities),
         "stale": [c.text for c in report.stale],
+        "cautions": [c.text for c in report.cautions],
         "citations": [{"text": c.text, "start": c.start, "end": c.end, "article": c.article,
+                       "clause": c.clause, "point": c.point,
+                       "article_state": c.article_validity.state if c.article_validity else None,
                        "doc_id": c.resolution.doc_id, "method": c.resolution.method,
                        "candidates": list(c.resolution.candidates),
                        "label": c.validity.label if c.validity else None,
@@ -114,16 +125,28 @@ def report_to_dict(report: CitationReport, *, after_repair: bool = False) -> dic
     }
 
 
-def stale_note(report: CitationReport) -> str | None:
-    """The Vietnamese note for an answer whose citations are stale or point to an article that does not exist."""
+def stale_note(report: CitationReport, *, units: bool = True) -> str | None:
+    """The Vietnamese note for an answer whose citations are stale, point to an article that does not exist or was
+    repealed, or carry a caution (an article amended, or not verifiable article by article). ``units``: name the
+    clause and point of a cited provision, and a provision with an article verdict (the fused profiles) first ("-
+    khoản 2 Điều 6 Nghị định …: …"); False gives v0.3's lines word for word, their punctuation too (the middleware
+    passes False for an index in profile vileon: D4)."""
     bad = [c for c in report.citations if c.flag in FLAG_VI]
     if not bad:
         return None
     lines = ["", "", "---", NOTE_HEAD.format(on=report.on)]
     for c in bad:
         name = c.validity.label if c.validity else c.text
-        art = f" Điều {c.article}" if c.article else ""
-        lines.append(f"- {name}{art}: {FLAG_VI[c.flag]}." + (f" {c.suggestion}." if c.suggestion else ""))
+        if not units:
+            art = f" Điều {c.article}" if c.article else ""
+            lines.append(f"- {name}{art}: {FLAG_VI[c.flag]}." + (f" {c.suggestion}." if c.suggestion else ""))
+            continue
+        av = getattr(c, "article_validity", None)
+        unit = unit_name(c.article, c.clause, c.point) if c.article else ""
+        head = (f"{unit} {name}" if av is not None else f"{name} {unit}") if unit else name
+        label = NOT_YET_VI if c.flag == "phantom_article" and av is not None and av.state == "not_yet" \
+            else FLAG_VI[c.flag]
+        lines.append(f"- {head}: {label}." + (f" {c.suggestion.rstrip('.')}." if c.suggestion else ""))
     lines.append(NOTE_TAIL)
     return "\n".join(lines)
 
@@ -284,16 +307,16 @@ class ValidityMiddleware(AgentMiddleware):
         summary = report_to_dict(report, after_repair=repairs > 0)
         summary["resolution"] = self._resolution_counts(state)
         update: dict[str, Any] = {"validity_report": summary}
-        if report.ok or self.on_stale == "report":
+        if self.on_stale == "report":
             return self._emit(summary, update)
-        if self.on_stale == "repair" and repairs == 0:
+        if not report.ok and self.on_stale == "repair" and repairs == 0:   # stale (article_repealed too), not cautions
             prompt = self.index.repair_prompt(report)
             if prompt:
                 summary["repair_requested"] = True
                 return self._emit(summary, {**update, "validity_repairs": 1, "jump_to": "model",
                                             "messages": [HumanMessage(content=prompt,
                                                                       id=f"{REPAIR_ID_PREFIX}{uuid.uuid4().hex}")]})
-        note = stale_note(report)
+        note = stale_note(report, units=getattr(self.index, "fused", True))
         if note is None:
             return self._emit(summary, update)
         summary["note_appended"] = True

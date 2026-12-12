@@ -1,5 +1,8 @@
 """Data packs (docs/design.md §4): built from ViLeOn's KG tables and, optionally, vbpl.vn metadata; loaded and
-verified by the index. A pack is a directory: manifest.json, documents.parquet, events.parquet, articles.parquet.
+verified by the index. A pack is a directory: manifest.json, documents.parquet, events.parquet, articles.parquet,
+and, when built with ``--texts``, the article-level files article_events.parquet and amendment_parses.parquet
+(article_events.py). Those two are optional: the manifest lists them when the pack has them, ``format_version`` stays
+the same, and a reader that does not know them reads the pack as before.
 
 The pack holds metadata only. ViLeOn's change-event evidence sentences are quoted from document text, so they go in
 only with ``evidence=True`` (local packs); a distributed pack waits for the release review.
@@ -12,6 +15,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 from collections.abc import Callable, Iterable, Mapping
@@ -29,6 +33,19 @@ FORMAT_VERSION = 1                  # the format this build writes for packs wit
 FORMAT_VERSION_METADATA = 2         # a pack with an adopter's metadata source: readers must know the meta_* columns
 SUPPORTED_FORMAT_VERSIONS = (1, 2)  # the formats this build reads (docs/release.md)
 FILES = ("documents.parquet", "events.parquet", "articles.parquet")
+# Article-level files (pack build --texts; their columns: article_events.py): optional, listed in the manifest's files
+# when present; read_tables and LazyTables read FILES only, read_optional_table and scan_optional_table these.
+ARTICLE_EVENTS, AMENDMENT_PARSES = "article_events", "amendment_parses"
+OPTIONAL_FILES = (f"{ARTICLE_EVENTS}.parquet", f"{AMENDMENT_PARSES}.parquet")
+# Document links (D9 a): vbpl.vn relationships the build does not turn into events but keeps as dated counter-evidence
+# for the document level of the fused profiles: one row per (acting, affected) pair, ids and the relationship's name
+# only. Their own optional file, listed in the manifest when the build keeps any: a reader that does not know it (the
+# released 0.3.2 reads FILES only) checks its checksum and never reads it, and profile ``vileon`` never reads it.
+DOCUMENT_LINKS = "document_links"
+LINKS_FILE = f"{DOCUMENT_LINKS}.parquet"
+LINK_COLUMNS = ("acting_doc_id", "affected_doc_id", "relationship")
+# "Bãi bỏ" (repealed by): half whole repeals, half partial ones in the 2026-12 inputs, so never an event of one kind
+REPEAL_LINKS = ("Bãi bỏ",)
 VILEON_AS_OF = "2026-11-08"          # ViLeOn 2.0.0: "Validity of documents is derived as of 2026-11-08"
 VBPL_AS_OF = "2026-08-08"            # th1nhng0/vietnamese-legal-documents @ 8977887f17be
 VBPL_DATASET = "th1nhng0/vietnamese-legal-documents"
@@ -149,6 +166,102 @@ def read_tables(pack_dir: Path, columns: dict[str, list[str]] | None = None) -> 
             for name in FILES}
 
 
+def read_optional_table(pack_dir: Path, table: str, columns: list[str] | None = None, *,
+                        manifest: Mapping[str, Any] | None = None) -> pl.DataFrame | None:
+    """An optional table of the pack (``article_events``, ``amendment_parses``), or None when the pack has none: its
+    manifest does not list the file (a stray file beside the pack is never read: only listed files are checksummed).
+    PackError when the manifest lists it and it is missing. ``columns`` as in :func:`read_table`."""
+    lf = scan_optional_table(pack_dir, table, manifest=manifest)
+    if lf is None:
+        return None
+    if columns is not None:
+        present = set(lf.collect_schema().names())
+        lf = lf.select([c for c in columns if c in present])
+    return lf.collect()
+
+
+def scan_optional_table(pack_dir: Path, table: str, *, manifest: Mapping[str, Any] | None = None) -> pl.LazyFrame | None:
+    """:func:`read_optional_table`, lazily: a scan of the file (the index selects and converts its columns in one
+    streaming query), or None when the manifest does not list it. PackError when the manifest lists it and the
+    file is missing or cannot be read as parquet. The document links (:data:`LINKS_FILE`) are read the same way."""
+    name = f"{table}.parquet"
+    if name not in (*OPTIONAL_FILES, LINKS_FILE):
+        raise PackError(f"{table}: not an optional table of a pack ({', '.join((*OPTIONAL_FILES, LINKS_FILE))})")
+    m = manifest if manifest is not None else read_manifest(Path(pack_dir), check_format=False)
+    if name not in (m.get("files") or {}):
+        return None
+    f = Path(pack_dir) / name
+    if not f.is_file():
+        raise PackError(f"{pack_dir}: {name} missing (the manifest lists it)")
+    try:
+        pl.read_parquet_schema(f)
+    except (pl.exceptions.PolarsError, OSError) as e:
+        raise PackError(f"{f}: cannot be read ({e})") from None
+    return pl.scan_parquet(f)
+
+
+def article_summary(pack_dir: Path, manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The article-level coverage of a pack built with ``--texts`` (None for a pack without the article files):
+    acting documents, how many had a text (and by which route, when the manifest records them), the coverage
+    statuses, the kept changes by operation and the parser's method, from the manifest's ``stats.articles`` (counted
+    from the files when the manifest lacks them)."""
+    if not any(f in (manifest.get("files") or {}) for f in OPTIONAL_FILES):
+        return None
+    st = (manifest.get("stats") or {}).get("articles")
+    if isinstance(st, Mapping) and st:
+        out = {k: st.get(k) for k in ("acting_documents", "with_text", "statuses", "changes", "by_op", "method")}
+        texts = st.get("texts")
+        if isinstance(texts, Mapping) and isinstance(texts.get("routes"), Mapping):
+            out["routes"] = dict(texts["routes"])      # how the acting documents got their texts (v0.4 builds)
+        return out
+    ev = read_optional_table(pack_dir, "article_events", ["op", "method", "evidence_only"], manifest=manifest)
+    ev = _changes_only(ev) if ev is not None else None
+    pa = read_optional_table(pack_dir, "amendment_parses", ["acting_doc_id", "status"], manifest=manifest)
+    by_op = dict(sorted(ev["op"].value_counts().iter_rows())) if ev is not None else {}
+    statuses = dict(sorted(pa["status"].value_counts().iter_rows())) if pa is not None else {}
+    methods = sorted(set(ev["method"].to_list())) if ev is not None and ev.height else []
+    return {"acting_documents": pa["acting_doc_id"].n_unique() if pa is not None else None, "with_text": None,
+            "statuses": statuses, "changes": ev.height if ev is not None else 0, "by_op": by_op,
+            "method": ", ".join(methods) or None}
+
+
+def _changes_only(events: pl.DataFrame) -> pl.DataFrame:
+    """The rows of ``article_events`` that are changes: an ``evidence_only`` row (article_events.py, D10: a change no
+    document-level event links) is not one; a missing column or value reads as false (a change). The column is
+    dropped."""
+    if "evidence_only" not in events.columns:
+        return events
+    flag = (pl.col("evidence_only").cast(pl.Utf8).str.strip_chars().str.to_lowercase()
+            .is_in(["true", "1", "t", "yes"]).fill_null(False))
+    return events.filter(~flag).drop("evidence_only")
+
+
+def article_files_dropped(manifest: Mapping[str, Any]) -> bool:
+    """Whether the manifest records article-level data (a texts source, ``stats.articles``) but lists no article
+    file: an overlay made by a version that does not know the files copies the base's sources and stats only."""
+    if any(f in (manifest.get("files") or {}) for f in OPTIONAL_FILES):
+        return False
+    return bool((manifest.get("stats") or {}).get("articles")) or any(
+        s.get("name") == "texts" for s in manifest.get("sources") or [])
+
+
+ARTICLE_FILES_DROPPED = ("none: the manifest records a texts source but lists no article-level file (an overlay made "
+                         "by a version that does not know them leaves them out): rebuild the overlay with this version")
+
+
+def article_summary_text(s: Mapping[str, Any]) -> str:
+    """:func:`article_summary` in one line."""
+    ops = ", ".join(f"{k} {v:,}" for k, v in (s.get("by_op") or {}).items())
+    statuses = ", ".join(f"{k} {v:,}" for k, v in (s.get("statuses") or {}).items())
+    texts = (f"{s['with_text']:,} of {s['acting_documents']:,} acting documents with a text"
+             if s.get("with_text") is not None and s.get("acting_documents") is not None else
+             f"{s.get('acting_documents') or 0:,} acting documents")
+    routes = ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in (s.get("routes") or {}).items())
+    return (f"{s.get('changes') or 0:,} changes" + (f" ({ops})" if ops else "") + f" from {texts}; coverage of the "
+            f"amending pairs: {statuses or 'none'}" + (f"; texts {routes}" if routes else "")
+            + (f"; method {s['method']}" if s.get("method") else ""))
+
+
 class LazyTables(Mapping):
     """The pack's tables read on access and never cached, so each one is freed once the index has built its part:
     the load's peak memory holds one table at a time."""
@@ -172,8 +285,16 @@ class LazyTables(Mapping):
 
 
 # ----------------------------------------------------------------------------------------------- building
+# A number written with its label ("Số: 23/2016/QĐ-UBND", "Số hiệu: …", as 780 vbpl.vn records of the 2026-12 inputs
+# write so_ky_hieu) is keyed without it: with it, no text's or answer's number ever found the record (FIX4-BUILD-1).
+_NUMBER_LABEL = re.compile(r"(?i)^\s*số\s*(?:hiệu)?\s*[:：]?\s*(?=\d)")
+
+
+_NUMBER_LABEL_COL = pl.col("so_ky_hieu").cast(pl.Utf8).str.contains(r"(?i)^\s*số").fill_null(False)
+
+
 def _key(number: str | None) -> str | None:
-    return V.docnum_key(number) if number else None
+    return V.docnum_key(_NUMBER_LABEL.sub("", V.nfc(number))) or None if number else None
 
 
 def _str(v) -> str | None:
@@ -212,14 +333,38 @@ def _read_vbpl(vbpl_dir: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
     return meta, rel
 
 
+def _two_documents(key: str, family: str | None, family_b: str | None, title: str | None,
+                   title_b: str | None) -> str | None:
+    """Why two documents that the unique-number stage of :func:`_match` would pair are two acts, or None: ``type``,
+    a number without a type code (the National Assembly numbers its laws and its resolutions apart) whose two
+    documents name two type families; ``title``, titles that name two acts (article_events.two_acts at
+    :data:`article_events.CROSSWALK_SHARE`: different issue days and titles sharing at most half their subject words).
+    In the 2026-12 inputs these refuse 21 of the 462 pairs of that stage, each two acts by its texts or titles."""
+    from vn_legal_validity import article_events as AE
+
+    if AE._typeless(key) and family and family_b and family != family_b:
+        return "type"
+    if AE.two_acts((title, title_b), AE.CROSSWALK_SHARE):
+        return "title"
+    return None
+
+
 def _match(left: pl.DataFrame, right: pl.DataFrame, names: tuple[str, str]) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """One-to-one pairs (lid, rid) of two document lists (columns lid|rid, key, issued): number key + issue date
-    first, then a number key that is unique on both sides among the documents still unmatched, when the issue years
-    agree (or a date is missing): two documents with one number but issue years apart are two documents, or one
-    source's error. Never fuzzy."""
+    """One-to-one pairs (lid, rid) of two document lists (columns lid|rid, key, issued; optionally family and title):
+    number key + issue date first, then a number key that is unique on both sides among the documents still
+    unmatched, when the issue years agree (or a date is missing): two documents with one number but issue years apart
+    are two documents, or one source's error. In that second stage, when both lists give type families and titles,
+    two documents they show to be two acts (:func:`_two_documents`) stay apart too: a law and a resolution of one
+    typeless number, or two decisions of one number issued months apart on different subjects. Never fuzzy."""
     lft = left.filter(pl.col("key").is_not_null())
     rgt = right.filter(pl.col("key").is_not_null())
     j = lft.filter(pl.col("issued").is_not_null()).join(rgt.filter(pl.col("issued").is_not_null()), on=["key", "issued"])
+    if "labelled" in j.columns:
+        # a source that keeps one act twice, once with its number's label ("Số: 34/2024/QH15") and once without: the
+        # row without the label is the pair, the other a record of the same act (the act groups join it); keyed
+        # alike since FIX4-BUILD-1, the two would otherwise leave the document without a pair
+        plain = j.filter(~pl.col("labelled")).select("lid").unique()
+        j = j.filter(~pl.col("labelled") | ~pl.col("lid").is_in(plain["lid"].implode())).drop("labelled")
     one_l = j.group_by("lid").agg(pl.len().alias("n")).filter(pl.col("n") == 1).select("lid")
     one_r = j.group_by("rid").agg(pl.len().alias("n")).filter(pl.col("n") == 1).select("rid")
     by_date = j.join(one_l, on="lid").join(one_r, on="rid").select("lid", "rid")
@@ -230,21 +375,45 @@ def _match(left: pl.DataFrame, right: pl.DataFrame, names: tuple[str, str]) -> t
     pairs = rest_l.join(ul, on="key").join(rest_r.join(ur, on="key"), on="key", suffix="_b")
     same_year = (pl.col("issued").is_null() | pl.col("issued_b").is_null()
                  | (pl.col("issued").str.slice(0, 4) == pl.col("issued_b").str.slice(0, 4)))
-    by_key = pairs.filter(same_year).select("lid", "rid")
+    candidates = pairs.filter(same_year)
     rejected = pairs.filter(~same_year).sort("key")
+    facts = [c for c in ("family", "family_b", "title", "title_b") if c in candidates.columns]
+    apart: list[str | None] = [None] * candidates.height
+    if facts:
+        cols = [candidates[c].to_list() if c in candidates.columns else [None] * candidates.height
+                for c in ("key", "family", "family_b", "title", "title_b")]
+        apart = [_two_documents(*row) for row in zip(*cols, strict=True)]
+    reason = pl.Series("apart", apart, dtype=pl.Utf8)
+    by_key = candidates.filter(reason.is_null()).select("lid", "rid")
+    two = candidates.with_columns(reason).filter(pl.col("apart").is_not_null()).sort("key", "lid")
     examples = [{"number_key": k, f"{names[0]}_year": a[:4], f"{names[1]}_year": b[:4]}
                 for k, a, b in rejected.select("key", "issued", "issued_b").head(20).iter_rows()]
+    two_examples = [{"number_key": k, "reason": why, f"{names[0]}_date": a, f"{names[1]}_date": b}
+                    for k, why, a, b in two.select("key", "apart", "issued", "issued_b").head(20).iter_rows()]
     return pl.concat([by_date, by_key]), {
         "by_number_and_date": by_date.height, "by_unique_number": by_key.height, "total": by_date.height + by_key.height,
-        "rejected_year_mismatch": rejected.height, "rejected_examples": examples}
+        "rejected_year_mismatch": rejected.height, "rejected_examples": examples,
+        "rejected_type_mismatch": int((two["apart"] == "type").sum()),
+        "rejected_title_mismatch": int((two["apart"] == "title").sum()), "two_acts_examples": two_examples}
 
 
 def crosswalk(vdocs: pl.DataFrame, meta: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, Any]]:
-    """ViLeOn doc_id <-> vbpl id, one to one (:func:`_match`)."""
+    """ViLeOn doc_id <-> vbpl id, one to one (:func:`_match`), with the type family (ViLeOn's ``doc_type``, vbpl.vn's
+    ``loai_van_ban``) and the title of each side when the frames have them."""
+    from vn_legal_validity.article_events import crosswalk_family
+
+    def facts(df: pl.DataFrame, typ: str, suffix: str) -> list[pl.Expr]:
+        family = (pl.col(typ).cast(pl.Utf8).map_elements(crosswalk_family, return_dtype=pl.Utf8)
+                  if typ in df.columns else pl.lit(None, dtype=pl.Utf8))
+        title = pl.col("title").cast(pl.Utf8) if "title" in df.columns else pl.lit(None, dtype=pl.Utf8)
+        return [family.alias(f"family{suffix}"), title.alias(f"title{suffix}")]
+
     pairs, stats = _match(
         vdocs.select(pl.col("doc_id").cast(pl.Utf8).alias("lid"), pl.col("number_key").alias("key"),
-                     pl.col("vileon_issue_date").alias("issued")),
-        meta.select(pl.col("id").alias("rid"), pl.col("vbpl_key").alias("key"), pl.col("vbpl_issue_date").alias("issued")),
+                     pl.col("vileon_issue_date").alias("issued"), *facts(vdocs, "doc_type", "")),
+        meta.select(pl.col("id").alias("rid"), pl.col("vbpl_key").alias("key"), pl.col("vbpl_issue_date").alias("issued"),
+                    *facts(meta, "loai_van_ban", "_b"),
+                    *([_NUMBER_LABEL_COL.alias("labelled")] if "so_ky_hieu" in meta.columns else [])),
         ("vileon", "vbpl"))
     return pairs.rename({"lid": "doc_id", "rid": "id"}), stats
 
@@ -331,13 +500,53 @@ def _local_keys(left: pl.DataFrame, right: pl.DataFrame) -> set[str]:
     return local
 
 
-def _match_metadata(docs_df: pl.DataFrame, mdf: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, Any]]:
+def _act_members(docs_df: pl.DataFrame) -> dict[str, tuple[str, ...]]:
+    """The documents of each act stored as several documents (article_events.act_groups: one number, one issue day,
+    one body, titles of one act), keyed by the document that stands for the act: its ViLeOn document (one with a
+    validity first, then the shortest id), else the shortest id, as the index picks the act's canonical document; the
+    representative comes first."""
+    from vn_legal_validity.article_events import act_groups
+
+    groups = act_groups(docs_df)
+    if not groups.members:
+        return {}
+    cols = [c for c in ("doc_id", "vileon_id", "vileon_validity") if c in docs_df.columns]
+    facts = {r[0]: r for r in docs_df.select(cols).filter(pl.col("doc_id").is_in(list(groups.of))).iter_rows()}
+
+    def rank(d: str) -> tuple[bool, bool, int, str]:
+        r = dict(zip(cols, facts.get(d, (d,)), strict=False))
+        vileon = r.get("vileon_id") is not None
+        return not vileon, not vileon or r.get("vileon_validity") in (None, "unknown"), len(d), d
+
+    out: dict[str, tuple[str, ...]] = {}
+    for ms in groups.members.values():
+        first = min(ms, key=rank)
+        out[first] = (first, *sorted((m for m in ms if m != first), key=lambda m: (len(m), m)))
+    return out
+
+
+def _match_metadata(docs_df: pl.DataFrame, mdf: pl.DataFrame,
+                    acts: dict[str, tuple[str, ...]] | None = None) -> tuple[pl.DataFrame, dict[str, Any]]:
     """An adopter's metadata rows paired with a pack's documents (rid = the row number, lid = the doc id): central
     numbers by :func:`_match`, exactly as the ViLeOn ↔ vbpl crosswalk does (their type names the body: TT-BTC,
     NĐ-CP); local numbers by :func:`_match_local`, which also weighs the issuer. Both rules work key by key, so the
-    split changes nothing for central numbers."""
+    split changes nothing for central numbers. An act stored as several documents (``acts``, :func:`_act_members`) is
+    one candidate, its representative, with the first issuer and scope any of its documents gives: a row of that act
+    pairs with it (:func:`_with_metadata` gives its facts to every document of the act)."""
+    acts = _act_members(docs_df) if acts is None else acts
+    others = [m for ms in acts.values() for m in ms[1:]]
     left = docs_df.select(pl.col("doc_id").alias("lid"), pl.coalesce("number_key", "vbpl_key").alias("key"),
                           pl.coalesce("vileon_issue_date", "vbpl_issue_date").alias("issued"), "issuer", "scope")
+    if acts:
+        member_of = {m: first for first, ms in acts.items() for m in ms}
+        facts = left.filter(pl.col("lid").is_in(list(member_of))).with_columns(
+            pl.col("lid").replace_strict(member_of, return_dtype=pl.Utf8).alias("act"))
+        given = facts.sort(pl.col("lid") != pl.col("act")).group_by("act", maintain_order=True).agg(
+            pl.col("issuer").drop_nulls().first(), pl.col("scope").drop_nulls().first())
+        left = left.filter(~pl.col("lid").is_in(others)).join(given.rename({"act": "lid"}), on="lid", how="left",
+                                                               suffix="_act", maintain_order="left").select(
+            "lid", "key", "issued", pl.coalesce("issuer", "issuer_act").alias("issuer"),
+            pl.coalesce("scope", "scope_act").alias("scope"))
     right = mdf.select(pl.col("meta_row").cast(pl.Utf8).alias("rid"), pl.col("meta_key").alias("key"),
                        pl.col("meta_issue_date").alias("issued"), pl.col("meta_issuer").alias("issuer"))
     local = list(_local_keys(left, right))
@@ -440,20 +649,25 @@ def read_metadata(path: Path, default_as_of: str | None = None) -> tuple[pl.Data
 def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataFrame,
                    stats: dict[str, Any]) -> tuple[pl.DataFrame, pl.DataFrame]:
     """The metadata rows joined to the pack's documents one to one (:func:`_match_metadata`: number key + issue date,
-    and for local documents the issuer too), the rest added as metadata-only documents ``meta:<id>``, and each row's
-    successor numbers as ``replaced`` events (only a number that names exactly one document, and only for a pair no
-    source links yet)."""
+    and for local documents the issuer too; an act stored as several documents counts as one, and its row's facts go
+    to each of them), the rest added as metadata-only documents ``meta:<id>``, and each row's successor numbers as
+    ``replaced`` events (only a number that names exactly one document or one act, and only for a pair no source links
+    yet)."""
     from collections import defaultdict
 
-    pairs, cw = _match_metadata(docs_df, mdf)
+    acts = _act_members(docs_df)
+    pairs, cw = _match_metadata(docs_df, mdf, acts)
     row_doc = dict(zip(pairs["rid"].to_list(), pairs["lid"].to_list(), strict=True))
     used_ids: set[str] = set(docs_df["doc_id"].to_list())
     meta_cols = ["meta_id", "meta_issue_date", "meta_effective_date", "meta_end_date", "meta_status", "meta_as_of"]
     joined, only = [], []
+    act_documents = 0
     for r in mdf.iter_rows(named=True):
         doc = row_doc.get(str(r["meta_row"]))
         if doc is not None:
-            joined.append({"doc_id": doc, **{c: r[c] for c in meta_cols}})
+            for member in acts.get(doc, (doc,)):
+                joined.append({"doc_id": member, **{c: r[c] for c in meta_cols}})
+            act_documents += len(acts.get(doc, (doc,))) - 1
             continue
         doc = f"meta:{r['meta_id']}"
         if doc in used_ids:
@@ -474,12 +688,14 @@ def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataF
         .otherwise(pl.col("source")).alias("source"))
     docs_df = pl.concat([docs_df.select(*DOC_COLUMNS, *META_COLUMNS),
                          pl.DataFrame(only, schema=schema).select(*DOC_COLUMNS, *META_COLUMNS)], how="vertical_relaxed")
+    act_of = {m: first for first, ms in acts.items() for m in ms}     # a document -> its act's representative
     by_key: dict[str, set[str]] = defaultdict(set)
     for d, k1, k2 in docs_df.select("doc_id", "number_key", "vbpl_key").iter_rows():
         for k in (k1, k2):
             if k:
-                by_key[k].add(d)
-    linked = set(zip(events_df["acting_doc_id"].to_list(), events_df["affected_doc_id"].to_list(), strict=True))
+                by_key[k].add(act_of.get(d, d))
+    linked = {(act_of.get(a, a), act_of.get(f, f))
+              for a, f in zip(events_df["acting_doc_id"].to_list(), events_df["affected_doc_id"].to_list(), strict=True)}
     new, unresolved, ambiguous, already = [], 0, 0, 0
     for r in mdf.filter(pl.col("successors").list.len() > 0).iter_rows(named=True):
         affected = row_doc[str(r["meta_row"])]
@@ -499,7 +715,8 @@ def _with_metadata(docs_df: pl.DataFrame, events_df: pl.DataFrame, mdf: pl.DataF
                         "evidence": None, "relationship": None})
     if new:
         events_df = pl.concat([events_df, pl.DataFrame(new, schema={c: pl.Utf8 for c in EVENT_COLUMNS})])
-    stats.update({"crosswalk": cw, "matched": len(joined), "metadata_only_documents": len(only),
+    stats.update({"crosswalk": cw, "matched": len(joined) - act_documents, "matched_act_documents": act_documents,
+                  "metadata_only_documents": len(only),
                   "kept_apart_issuer_differs": cw["kept_apart_issuer_differs"],
                   "kept_apart_no_issuer": cw["kept_apart_no_issuer"],
                   "successor_events": len(new), "successor_numbers_unresolved": unresolved,
@@ -601,6 +818,32 @@ def _relationship_table(rel: pl.DataFrame, cw: pl.DataFrame, vevents: pl.DataFra
     return out
 
 
+_LINK_DOC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")      # a pack doc id ("vbpl:" and a UUID included)
+
+
+def link_problems(pack_dir: str | os.PathLike) -> list[str]:
+    """Why a pack's document links (:data:`LINKS_FILE`) must not travel, empty when they may: columns other than
+    :data:`LINK_COLUMNS`, a value that is not a pack document id, a relationship other than :data:`REPEAL_LINKS`,
+    an empty value. The publish guard calls it for a pack that lists the file. Messages name the file, the columns and
+    counts, never a value."""
+    f = Path(pack_dir) / LINKS_FILE
+    try:
+        df = pl.read_parquet(f)
+    except (pl.exceptions.PolarsError, OSError) as e:
+        return [f"{LINKS_FILE}: cannot be read ({type(e).__name__})"]
+    problems = []
+    if list(df.columns) != list(LINK_COLUMNS) or any(df[c].dtype != pl.Utf8 for c in df.columns):
+        problems.append(f"{LINKS_FILE}: columns other than {', '.join(LINK_COLUMNS)} (text)")
+        return problems
+    for c in ("acting_doc_id", "affected_doc_id"):
+        values = df[c].to_list()
+        if bad := sum(1 for v in values if v is None or not _LINK_DOC_ID.fullmatch(v)):
+            problems.append(f"{LINKS_FILE}: {bad:,} value(s) of {c} that are not a document id")
+    if bad := sum(1 for v in df["relationship"].to_list() if v not in REPEAL_LINKS):
+        problems.append(f"{LINKS_FILE}: {bad:,} relationship value(s) outside {', '.join(REPEAL_LINKS)}")
+    return problems
+
+
 def _law_level(doc: dict[str, Any]) -> bool:
     """Constitution, codes, laws and other National Assembly documents (number code QH...)."""
     if doc.get("doc_type") in ("Hiến pháp", "Bộ luật", "Luật"):
@@ -649,20 +892,77 @@ def _vbpl_events(rel: pl.DataFrame, table: list[dict[str, Any]], vbpl_to_doc: di
     return list(best.values())
 
 
+def _vbpl_links(rel: pl.DataFrame, table: list[dict[str, Any]], vbpl_to_doc: dict[str, str],
+                docs: dict[str, dict[str, Any]], vileon_pairs: set[tuple[str, str]],
+                vbpl_events: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The document links (D9 a, :data:`LINKS_FILE`): the vbpl.vn rows of :data:`REPEAL_LINKS` ("Bãi bỏ", which never
+    becomes an event: half its rows are partial repeals) that nothing else in the pack accounts for, kept as
+    counter-evidence for the fused profiles' document level, with the stats of what was left out:
+    - ``with_event``: the pair has a ViLeOn event (either way: ViLeOn read the text), or a vbpl.vn event from the
+      acting document other than a replacement the own-status rule of :func:`_vbpl_events` made a partial change (the
+      relationship that says "repealed", the record that says "in force": exactly what a link contradicts);
+    - ``affected_ended``: the affected record says it ended (nothing to contradict);
+    - ``dropped_lower_rank``: a document below law level never repeals a law-level one (the rule of the events);
+    - ``unknown_document``, ``self``: a row whose documents the pack does not hold, or one document twice.
+    Rows of a type the relationship table accepted as events are left to the events. Deterministic order."""
+    by_type = {r["relationship"]: r for r in table}
+    names = [n for n in REPEAL_LINKS if not (by_type.get(n) or {}).get("accepted")]
+    end_kinds = {n for n, r in by_type.items() if r.get("accepted") and r.get("mapped_kind") in ("replaced", "superseded")}
+    explained: set[tuple[str, str]] = set()
+    for e in vbpl_events:
+        if not (e["kind"] == "amended" and e["relationship"] in end_kinds):     # not a downgraded replacement
+            explained.add((e["acting_doc_id"], e["affected_doc_id"]))
+    stats: dict[str, Any] = {"relationships": names, "rows": 0, "kept": 0, "with_event": 0, "affected_ended": 0,
+                             "dropped_lower_rank": 0, "unknown_document": 0, "self": 0}
+    kept: dict[tuple[str, str], str] = {}
+    sub = rel.filter(pl.col("relationship").is_in(names))
+    for d, o, name in zip(sub["doc_id"].to_list(), sub["other_doc_id"].to_list(), sub["relationship"].to_list(),
+                          strict=True):
+        stats["rows"] += 1
+        a, f = (d, o) if (by_type.get(name) or {}).get("actor", "doc") == "doc" else (o, d)
+        a, f = vbpl_to_doc.get(a), vbpl_to_doc.get(f)
+        if not a or not f or a not in docs or f not in docs:
+            stats["unknown_document"] += 1
+        elif a == f:
+            stats["self"] += 1
+        elif (a, f) in vileon_pairs or (f, a) in vileon_pairs or (a, f) in explained:
+            stats["with_event"] += 1
+        elif docs[f].get("vbpl_status") in ("Hết hiệu lực toàn bộ", "Không còn phù hợp"):
+            stats["affected_ended"] += 1
+        elif _law_level(docs[f]) and not _law_level(docs[a]):
+            stats["dropped_lower_rank"] += 1
+        else:
+            kept.setdefault((a, f), name)
+    stats["kept"] = len(kept)
+    links = [{"acting_doc_id": a, "affected_doc_id": f, "relationship": name}
+             for (a, f), name in sorted(kept.items(), key=lambda kv: (kv[0][1], kv[0][0]))]
+    return links, stats
+
+
 def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path | None = None,
                name: str | None = None, vileon_version: str = "2.0.0", vileon_as_of: str = VILEON_AS_OF,
                vbpl_as_of: str = VBPL_AS_OF, vbpl_revision: str | None = None, vbpl_dataset: str = VBPL_DATASET,
                evidence: bool = False, count_on: str | None = None, metadata: Path | None = None,
                metadata_as_of: str | None = None, metadata_name: str | None = None, vileon_commit: str | None = None,
-               log: Callable[[str], None] = lambda s: None) -> Path:
+               texts_dir: Path | None = None, texts_revision: str | None = None,
+               parse: Callable[[str], Any] | None = None, log: Callable[[str], None] = lambda s: None) -> Path:
     """Build a pack from ViLeOn's KG tables (and vbpl.vn metadata, and an adopter's own validity metadata,
-    docs/metadata-source.md); returns its directory."""
+    docs/metadata-source.md); returns its directory. ``texts_dir`` (a texts dataset, article_events.py) adds the
+    article-level files, from the documents and events as ViLeOn and vbpl.vn give them (never the adopter's metadata,
+    so ``pack overlay`` over the pack gives what ``--metadata`` here gives); ``texts_revision`` defaults to a
+    snapshot folder's name; ``parse`` replaces the rules parser (tests, scratch runs)."""
     from vn_legal_validity import __version__
+    from vn_legal_validity import article_events as AE
     from vn_legal_validity import schema as S
 
     vileon_dir = Path(vileon_dir)
     # The contract first (E2): a renamed or missing column fails here, before anything is read.
     schemas = S.check_inputs(vileon_dir, Path(vbpl_dir) if vbpl_dir is not None else None)
+    texts: tuple[list[Path], str, dict[str, Any]] | None = None     # shards, revision, contract check
+    if texts_dir is not None:
+        texts_rev = AE.texts_revision(texts_dir, texts_revision)
+        shards = AE.text_shards(texts_dir)
+        texts = shards, texts_rev, S.check_texts(shards)
     vt = _read_vileon(vileon_dir)
     frames: dict[str, pl.DataFrame] = {f"vileon.{k}": v for k, v in vt.items()}
     vdocs = _vileon_documents(vt["documents"])
@@ -678,6 +978,7 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
         pl.lit(None, dtype=pl.Utf8).alias("relationship"))
     stats: dict[str, Any] = {"vileon_documents": vdocs.height, "vileon_events": vevents.height}
     rel_table: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
     if vbpl_dir is not None:
         meta, rel = _read_vbpl(Path(vbpl_dir))
         frames.update({"vbpl.metadata": meta, "vbpl.relationships": rel})
@@ -719,6 +1020,8 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
             else vevents
         stats["vbpl_events"] = len(bev)
         log(f"vbpl events accepted: {len(bev):,} from {sum(r['accepted'] for r in rel_table)} relationship types")
+        links, stats["document_links"] = _vbpl_links(rel, rel_table, vbpl_to_doc, docs_by_id, vpairs, bev)
+        log(f"document links kept (D9, fused profiles only): {len(links):,}")
     else:
         docs_df = vdocs.with_columns(pl.col("doc_id").alias("vileon_id"), pl.lit("vileon").alias("source"),
                                      *[pl.lit(None, dtype=pl.Utf8).alias(c) for c in
@@ -728,10 +1031,19 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
     drift = S.drift(frames, schemas)
     drift["blocking"] += S.accepted_new_relationships(rel_table)
     del frames
+    if texts is not None:
+        drift["blocking"] += texts[2]["blocking"]
+        drift["warnings"] += texts[2]["warnings"]
+        if texts[2]["new_columns"]:
+            drift["new_columns"][S.TEXTS_TABLE.label] = texts[2]["new_columns"]
     for line in drift["blocking"]:
         log(f"BLOCKING drift (pack gate and pack publish will refuse this pack): {line}")
     for line in drift["warnings"]:
         log(f"drift: {line}")
+    art = None
+    if texts is not None:
+        art = AE.build_article_events(docs_df, events_df, texts[0], parse=parse, log=log)
+        stats["articles"] = art.stats
     meta_stats: dict[str, Any] | None = None
     if metadata is not None:
         docs_df, events_df, meta_stats = _apply_metadata(docs_df, events_df, Path(metadata), metadata_as_of, log)
@@ -748,12 +1060,24 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
     meta_digest = sha256_file(Path(metadata)) if metadata is not None else None
     name_digest = _metadata_digest(meta_digest, _meta_date(metadata_as_of), metadata_name) if meta_digest else None
     name = name or ((f"vileon-{vileon_version}+vbpl-{rev}" if vbpl_dir is not None else f"vileon-{vileon_version}")
+                    + (f"+art-{texts[1][:7]}" if texts is not None else "")
                     + (f"+meta-{name_digest[:7]}" if name_digest else ""))
     out = Path(out_dir or packs_dir()) / name
     out.mkdir(parents=True, exist_ok=True)
     docs_df.write_parquet(out / "documents.parquet")
     events_df.select(EVENT_COLUMNS).write_parquet(out / "events.parquet")
     articles_df.write_parquet(out / "articles.parquet")
+    files = list(FILES)
+    if art is not None:
+        art.events.write_parquet(out / "article_events.parquet")
+        art.parses.write_parquet(out / "amendment_parses.parquet")
+        files += OPTIONAL_FILES
+    if links:
+        pl.DataFrame(links, schema={c: pl.Utf8 for c in LINK_COLUMNS}).write_parquet(out / LINKS_FILE)
+        files.append(LINKS_FILE)
+    for f in (*OPTIONAL_FILES, LINKS_FILE):     # a rebuild under the same name leaves no stale optional file behind
+        if f not in files:
+            (out / f).unlink(missing_ok=True)
     sources: list[dict[str, Any]] = [{"name": "vileon", "dataset": "tmquan/ViLeOn", "version": vileon_version, "as_of": vileon_as_of,
                 "licence": "CC BY 4.0 (documents: metadata of tmquan/thuvienphapluat-vn-vbpl, source thuvienphapluat.vn)",
                 "attribution": "ViLeOn (Khac-Hoai Nam Bui, Quan Tran Minh), https://github.com/tmquan/ViLeOn",
@@ -769,6 +1093,8 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
                         f"via Hugging Face {vbpl_dataset}",
                         "inputs": {n: sha256_file(Path(vbpl_dir) / n) for n in ("metadata.parquet", "relationships.parquet")
                                    if (Path(vbpl_dir) / n).is_file()}})
+    if texts is not None:
+        sources.append(AE.texts_source(texts[0], texts[1]))
     if meta_stats is not None:
         assert metadata is not None and meta_digest is not None  # meta_stats is only computed from a metadata file
         sources.append(_metadata_source(Path(metadata), metadata_name, meta_stats, meta_digest))
@@ -787,7 +1113,7 @@ def build_pack(*, vileon_dir: Path, out_dir: Path | None = None, vbpl_dir: Path 
         "default_profile": fused,
         "snapshots": snapshots, "freshness": fresh,
         "evidence_included": bool(evidence), "sources": sources,
-        "files": {f: sha256_file(out / f) for f in FILES}, "stats": stats,
+        "files": {f: sha256_file(out / f) for f in files}, "stats": stats,
         "relationship_kinds": rel_table, "drift": drift,
         "notice": "Metadata for validity checks. Not legal advice. See NOTICE.md of vn-legal-validity.",
     }
@@ -973,6 +1299,11 @@ def build_overlay(base: str | os.PathLike, metadata: str | os.PathLike, *, metad
         docs.write_parquet(out / "documents.parquet")
         events.select(EVENT_COLUMNS).write_parquet(out / "events.parquet")
         shutil.copyfile(base_dir / "articles.parquet", out / "articles.parquet")
+        # The base's article-level files and document links travel as they are: they were built from the base's
+        # sources without any adopter metadata, exactly as `pack build --texts --metadata` builds them.
+        optional = [f for f in (*OPTIONAL_FILES, LINKS_FILE) if f in (base_m.get("files") or {})]
+        for f in optional:
+            shutil.copyfile(base_dir / f, out / f)
         snapshots = {**(base_m.get("snapshots") or {}), "metadata": meta_stats["as_of"]}
         fused = f"{base_m.get('default_profile') or 'vileon'}+metadata"
         manifest: dict[str, Any] = {
@@ -983,7 +1314,7 @@ def build_overlay(base: str | os.PathLike, metadata: str | os.PathLike, *, metad
                                            metadata_documents=int(docs["meta_id"].is_not_null().sum())),
             "evidence_included": bool(base_m.get("evidence_included")),
             "sources": [*(base_m.get("sources") or []), _metadata_source(metadata, metadata_name, meta_stats, file_sha)],
-            "files": {f: sha256_file(out / f) for f in FILES},
+            "files": {f: sha256_file(out / f) for f in (*FILES, *optional)},
             "stats": {**(base_m.get("stats") or {}), "metadata": meta_stats},
             "relationship_kinds": base_m.get("relationship_kinds") or [], "drift": base_m.get("drift"),
             "notice": base_m.get("notice"),
@@ -1142,23 +1473,143 @@ def _metadata_ids(pack_dir: Path) -> set[str] | None:
     return set(df.filter(pl.col("meta_status").is_not_null())["doc_id"].to_list())
 
 
+# What tells two article events apart: the builder's own key (the change id is positional, so it is not part of it;
+# ``attached``, a regulation issued with the document (optional: missing reads as false), is). A rebuild that moves
+# an event's date (or its acting article) shows as one event removed and one added; counts are rows, as the
+# manifest's, `pack info`'s and doctor's are.
+ARTICLE_KEY = ("acting_doc_id", "affected_doc_id", "article_no", "clause", "point", "op", "effective_date",
+               "acting_article_no", "attached")
+_ARTICLE_OP = ARTICLE_KEY.index("op")
+ARTICLE_FLAGS = ("attached", "narrowed", "evidence_only")     # optional Boolean columns (docs/design.md §4)
+TRUE_LIKE = ("true", "1", "t", "yes")    # how the index reads a flag column: any true-like spelling, else false
+EVIDENCE_ONLY = "evidence_only"          # D10's rows (a change no event links): never counted among the changes
+OTHER = "other"                          # an op or a status of no known form: counted, never shown (RP-4)
+
+
+def _flag(names: Iterable[str], column: str) -> pl.Expr:
+    """An optional flag column as the index reads it: true for a true-like spelling (a Boolean ``true`` too), false
+    for anything else, a null or a missing column. A text column ("true"/"false") reads as it does in the index."""
+    if column not in names:
+        return pl.lit(False)
+    return (pl.col(column).cast(pl.Utf8).str.strip_chars().str.to_lowercase().is_in(list(TRUE_LIKE))
+            .fill_null(False))
+
+
+def _article_rows(pack_dir: Path) -> tuple[dict[tuple, int], dict[tuple, int]] | None:
+    """The pack's article events as two multisets (Counters) of :data:`ARTICLE_KEY` tuples: the changes, and the
+    evidence-only rows (D10: a change no event links, counted apart as the manifest counts them); None without the
+    file. The flags read as the index reads them (RP-2: a text ``attached`` column is no crash)."""
+    from collections import Counter
+
+    t = read_optional_table(pack_dir, ARTICLE_EVENTS, [*ARTICLE_KEY, EVIDENCE_ONLY])
+    if t is None:
+        return None
+    names = t.columns
+    t = t.select([(_flag(names, c) if c in ARTICLE_FLAGS else
+                   pl.col(c).cast(pl.Utf8) if c in names else pl.lit(None, dtype=pl.Utf8)).alias(c)
+                  for c in ARTICLE_KEY] + [_flag(names, EVIDENCE_ONLY).alias(EVIDENCE_ONLY)])
+    changes = Counter(t.filter(~pl.col(EVIDENCE_ONLY)).drop(EVIDENCE_ONLY).iter_rows())
+    evidence = Counter(t.filter(pl.col(EVIDENCE_ONLY)).drop(EVIDENCE_ONLY).iter_rows())
+    return changes, evidence
+
+
+def _known_or_other(value: Any, known: Iterable[str]) -> str:
+    """``value`` when it is one of ``known``, else :data:`OTHER`: a report never echoes a value of no known form."""
+    return value if isinstance(value, str) and value in known else OTHER
+
+
+def _article_diff(old_dir: Path, new_dir: Path) -> dict[str, Any] | None:
+    """Article events added and removed between two packs, as rows keyed by :data:`ARTICLE_KEY` (raw ids, as the
+    events' diff; a moved date is one removed and one added); None when neither pack has them. ``old``/``new``: the
+    rows of each pack; the evidence-only rows (D10) are not among them: ``evidence`` counts them apart (only when a
+    pack has some). Operations of no known form count as ``other``."""
+    from collections import Counter
+
+    from vn_legal_validity.types import ARTICLE_OPS
+
+    rows_old, rows_new = _article_rows(old_dir), _article_rows(new_dir)
+    if rows_old is None and rows_new is None:
+        return None
+    (a_old, ev_old), (a_new, ev_new) = rows_old or (Counter(), Counter()), rows_new or (Counter(), Counter())
+    a_old, a_new, ev_old, ev_new = Counter(a_old), Counter(a_new), Counter(ev_old), Counter(ev_new)
+    added, removed = a_new - a_old, a_old - a_new          # multisets: rows, not distinct keys
+
+    def by_op(rows: Counter[tuple]) -> dict[str, int]:
+        ops: Counter[str] = Counter()
+        for r, n in rows.items():
+            ops[_known_or_other(r[_ARTICLE_OP], ARTICLE_OPS)] += n
+        return dict(sorted(ops.items()))
+
+    out: dict[str, Any] = {"old": a_old.total(), "new": a_new.total(), "added": added.total(),
+                           "removed": removed.total(), "added_by_op": by_op(added), "removed_by_op": by_op(removed)}
+    if ev_old or ev_new:
+        out["evidence"] = {"old": ev_old.total(), "new": ev_new.total(), "added": (ev_new - ev_old).total(),
+                           "removed": (ev_old - ev_new).total()}
+    return out
+
+
+def _parses_diff(old_dir: Path, new_dir: Path) -> dict[str, Any] | None:
+    """The article-level coverage of two packs (amendment_parses): pairs per status in each, and the amending pairs
+    the old pack knows article by article (``parsed``) that the new one no longer does, and the converse; None when
+    neither pack has the file."""
+    from collections import Counter
+
+    def statuses(p: Path) -> dict[tuple[str, str], str] | None:
+        t = read_optional_table(p, AMENDMENT_PARSES, ["acting_doc_id", "affected_doc_id", "status"])
+        if t is None:
+            return None
+        return {(a, b): s for a, b, s in t.select(pl.col("acting_doc_id").cast(pl.Utf8),
+                                                  pl.col("affected_doc_id").cast(pl.Utf8),
+                                                  pl.col("status").cast(pl.Utf8)).iter_rows()}
+
+    from vn_legal_validity.article_events import STATUSES
+
+    s_old, s_new = statuses(old_dir), statuses(new_dir)
+    if s_old is None and s_new is None:
+        return None
+    s_old, s_new = s_old or {}, s_new or {}
+    parsed_old = {k for k, s in s_old.items() if s == "parsed"}
+    parsed_new = {k for k, s in s_new.items() if s == "parsed"}
+
+    def counted(st: dict[tuple[str, str], str]) -> dict[str, int]:       # a status of no known form: "other"
+        return dict(sorted(Counter(_known_or_other(v, STATUSES) for v in st.values()).items()))
+
+    return {"old": len(s_old), "new": len(s_new), "parsed_old": len(parsed_old), "parsed_new": len(parsed_new),
+            "parsed_lost": len(parsed_old - parsed_new), "parsed_gained": len(parsed_new - parsed_old),
+            "statuses_old": counted(s_old), "statuses_new": counted(s_new)}
+
+
 def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examples: int = 50,
                id_map_path: Path | None = None, changed_ids_path: Path | None = None) -> dict[str, Any]:
     """What a rebuilt pack changes, to review before rollout: documents and events added or removed, state flips on
     ``on`` (each pack's default profile, compared through :func:`id_map`, so a document whose id changed is still
-    compared) and the conflict count. Numbers and states only, never document text. The two indexes are loaded one
-    after the other, so the diff holds one pack in memory at a time.
+    compared) and the conflict count; with the article level, its events added and removed (``article_events``:
+    rows by :data:`ARTICLE_KEY`, so an event whose date moved counts once removed and once added) and its coverage
+    (``amendment_parses``: pairs per status, parsed pairs lost and gained). Numbers and states only, never document
+    text. The two indexes are loaded one after the other, so the diff holds one pack in memory at a time.
 
     ``id_map_path`` writes ``old_id,new_id,method`` for every document; ``changed_ids_path`` writes
     ``new_id,old_id,change,old_state,new_state`` for the documents a downstream index must refresh (state_changed,
-    remapped, added, removed)."""
-    from collections import Counter
-
+    remapped, added, removed). PackError when either pack's files differ from its manifest or cannot be read."""
     from vn_legal_validity.dates import as_date
-    from vn_legal_validity.index import ValidityIndex
 
     on = as_date(on)
     old_dir, new_dir = find_pack(old), find_pack(new)
+    for p in (old_dir, new_dir):            # a file that differs from its manifest is never diffed silently (RP-5)
+        if problems := verify(p):
+            raise PackError(f"{p}: " + "; ".join(problems))
+    try:
+        return _diff_packs(old_dir, new_dir, on=on, examples=examples, id_map_path=id_map_path,
+                           changed_ids_path=changed_ids_path)
+    except (pl.exceptions.PolarsError, OSError) as e:      # a file that verifies but does not read: one line, no value
+        raise PackError(f"the packs could not be read ({type(e).__name__})") from None
+
+
+def _diff_packs(old_dir: Path, new_dir: Path, *, on: str, examples: int, id_map_path: Path | None,
+                changed_ids_path: Path | None) -> dict[str, Any]:
+    from collections import Counter
+
+    from vn_legal_validity.index import ValidityIndex
 
     def numbers(p: Path) -> dict[str, str | None]:
         df = read_table(p, "documents", ["doc_id", "number"])
@@ -1212,6 +1663,10 @@ def diff_packs(old: str | Path, new: str | Path, *, on: str | None = None, examp
     if meta_old is not None:        # the old pack holds an adopter's metadata: how much of it changes state
         result["states"]["metadata_documents"] = len(meta_old)
         result["states"]["metadata_changed"] = sum(1 for o, _ in changed if o in meta_old)
+    if (art := _article_diff(old_dir, new_dir)) is not None:
+        result["article_events"] = art
+    if (cov := _parses_diff(old_dir, new_dir)) is not None:
+        result["amendment_parses"] = cov
     files: dict[str, str] = {}
     if id_map_path is not None:
         rows = [[o, nid, m] for o, (nid, m) in sorted(ids["map"].items())]
@@ -1247,6 +1702,18 @@ AUTO_MAX_FLIP_SHARE = 0.005
 AUTO_MAX_NEW_CONFLICTS = 20     # a rebuild adds none; a few weeks of upstream change adds a handful
 AUTO_MAX_REMOVED_SHARE = 0.0    # sources rarely withdraw documents: any removal is worth a look
 
+# The article level (packs built with --texts on both sides): a rebuild from the same inputs changes nothing, and a
+# lost text, a texts revision that dropped documents or a parser regression shows as article events of the current
+# pack missing from the new one (a moved date counts) or amending pairs it no longer knows article by article; either
+# sends article citations back from verdicts to cautions, or a repeal back to a verified `ok`. A new parser or a new
+# texts revision changes more than the auto bounds allow: a person reviews it (`pack diff`).
+MAX_ARTICLE_REMOVED_SHARE = 0.05
+MAX_PARSED_LOST_SHARE = 0.05
+AUTO_MAX_ARTICLE_REMOVED_SHARE = 0.005
+AUTO_MAX_PARSED_LOST_SHARE = 0.005
+ARTICLE_REMOVED_CHECK = "article events removed"
+PARSED_LOST_CHECK = "parsed pairs lost"
+
 
 def _known_answers(idx: Any, on: str) -> list[tuple[str, bool, str]]:
     """Facts every pack that holds these documents must give (public law: the Labour Code replacement of 2021)."""
@@ -1262,7 +1729,61 @@ def _known_answers(idx: Any, on: str) -> list[tuple[str, bool, str]]:
     a, b = idx.state(new.doc_id, "2026-12-09").state, idx.state(new.doc_id, "2019-01-01").state
     out.append(("45/2019/QH14 in force on 2026-12-09, not issued on 2019-01-01",
                 a == "in_force" and b == "not_issued", f"{a}; {b}"))
+    if getattr(idx, "article_level", False):    # the article level's known answer (selftest's), when the pack holds it
+        from vn_legal_validity.commands.selftest import KNOWN_ARTICLE
+
+        text, day, article, names = KNOWN_ARTICLE
+        c = next((c for c in idx.check_answer(text, day).citations if c.article == article), None)
+        if c is not None and c.validity is not None:
+            out.append((f"{text.split(',')[0].removeprefix('Theo ')} repealed on {day}",
+                        c.flag == "article_repealed" and all(x in (c.suggestion or "") for x in names),
+                        f"{c.flag}: {c.suggestion}"))
     return out
+
+
+def _article_level_kept(old_dir: Path, new_dir: Path) -> tuple[bool, str] | None:
+    """Whether ``new`` keeps the article-level data ``old`` has (None when ``old`` has none: nothing to keep). A pack
+    built without ``--texts`` would silently answer article citations at Layer 1 again; so would an overlay made by a
+    version that does not know the article files (it copies the base's texts source and stats, not the files), and
+    the remedy differs: rebuild the overlay with this version, not the pack."""
+    m_old, m_new = (read_manifest(p, check_format=False) for p in (old_dir, new_dir))
+    if not all(f in (m_old.get("files") or {}) for f in OPTIONAL_FILES):
+        return None
+    listed = [f for f in OPTIONAL_FILES if f in (m_new.get("files") or {})]
+    if len(listed) == len(OPTIONAL_FILES):
+        return True, "both packs have article-level data"
+    n = ((m_old.get("stats") or {}).get("articles") or {}).get("changes")
+    has = f"the current pack has article-level data ({n:,} changes)" if isinstance(n, int) else \
+        "the current pack has article-level data"
+    if listed:
+        return False, (f"{has} and this one lists {listed[0]} without the other article-level file (they come "
+                       "together): rebuild it")
+    if article_files_dropped(m_new):
+        base = (m_new.get("base") or {}).get("name") if isinstance(m_new.get("base"), Mapping) else None
+        return False, (f"{has} and this one lists none, though its manifest records a texts source: an overlay made "
+                       f"by a version that does not know the article-level files; rebuild the overlay with this "
+                       f"version (`pack overlay {base if isinstance(base, str) and base else '<base>'} --metadata "
+                       "<your file>`)")
+    return False, f"{has} and this one has none: build it with --texts (docs/updates.md)"
+
+
+ARTICLE_FILES_CHECK = "article files"
+LINKS_CHECK = "document links"      # the publish guard on the D9 links file (link_problems), when the pack lists it
+
+
+def _article_files_check(pack_dir: Path, listed: list[str]) -> tuple[bool, str]:
+    """The publish guard on the article-level files a pack lists (article_events.publish_problems: the columns of the
+    contract, ids of the pack's documents, numbers, codes and dates only): a pack the guard refuses never passes the
+    gate, nor becomes ``current`` (RP-3). The messages name files, columns and counts, never a value."""
+    from vn_legal_validity.article_events import publish_problems
+
+    problems = list(publish_problems(pack_dir, listed))
+    if len(listed) == 1:
+        problems.append(f"the manifest lists {listed[0]} without the other article-level file (they come together)")
+    if not problems:
+        return True, "the columns of the contract; ids, numbers, codes and dates only"
+    more = f" (and {len(problems) - 5} more)" if len(problems) > 5 else ""
+    return False, "; ".join(problems[:5]) + more + ": rebuild the pack with this version"
 
 
 def _pct(share: float) -> str:
@@ -1270,14 +1791,38 @@ def _pct(share: float) -> str:
     return f"{share * 100:g}%"
 
 
+def _article_checks(d: Mapping[str, Any], max_article_removed_share: float,
+                    max_parsed_lost_share: float) -> list[tuple[str, bool, str]]:
+    """The bounds on the article-level change (:data:`MAX_ARTICLE_REMOVED_SHARE`) as gate checks, from a
+    :func:`diff_packs` result of two packs that both have the article level."""
+    out = []
+    a = d.get("article_events")
+    if a is not None:
+        share = a["removed"] / (a["old"] or 1)
+        out.append((ARTICLE_REMOVED_CHECK, share <= max_article_removed_share,
+                    f"{a['removed']:,} of the current pack's {a['old']:,} ({share:.2%}; at most "
+                    f"{_pct(max_article_removed_share)}; a moved date counts)"))
+    p = d.get("amendment_parses")
+    if p is not None:
+        share = p["parsed_lost"] / (p["parsed_old"] or 1)
+        out.append((PARSED_LOST_CHECK, share <= max_parsed_lost_share,
+                    f"{p['parsed_lost']:,} of the {p['parsed_old']:,} amending pairs the current pack knows article "
+                    f"by article ({share:.2%}; at most {_pct(max_parsed_lost_share)})"))
+    return out
+
+
 def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_flip_share: float = MAX_FLIP_SHARE,
                max_new_conflicts: int | None = None, max_removed_share: float = MAX_REMOVED_SHARE,
-               max_metadata_flip_share: float | None = None) -> dict[str, Any]:
+               max_metadata_flip_share: float | None = None,
+               max_article_removed_share: float = MAX_ARTICLE_REMOVED_SHARE,
+               max_parsed_lost_share: float = MAX_PARSED_LOST_SHARE) -> dict[str, Any]:
     """Whether ``new`` may replace ``old`` (E4): its format and checksums, no blocking drift, every profile loads,
-    the known answers hold, and the change against ``old`` stays within bounds (state flips, new conflicts, removed
-    documents, and with ``max_metadata_flip_share`` the share of the documents ``old``'s adopter metadata covers
-    that change state). A failed check needs a person: review ``pack diff`` and the drift, then publish by hand or
-    fix the inputs. Older data than ``old`` is a warning, not a failure."""
+    the known answers hold, ``new`` keeps the article level ``old`` has, and the change against ``old`` stays within
+    bounds (state flips, new conflicts, removed documents; with the article level on both sides, article events
+    removed and amending pairs no longer parsed; with ``max_metadata_flip_share`` the share of the documents ``old``'s
+    adopter metadata covers that change state). A failed check needs a person: review ``pack diff`` and the drift,
+    then publish by hand or fix the inputs. Older data than ``old`` is a warning, not a failure. A pack that does not
+    load is not compared (the gate reports, it does not crash)."""
     from vn_legal_validity.dates import as_date
     from vn_legal_validity.index import ValidityIndex
 
@@ -1300,12 +1845,21 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
     else:
         add("drift", not drift["blocking"], "; ".join(drift["blocking"][:3]) or
             f"no blocking drift ({len(drift['warnings'])} warning(s))")
+    summary = None
     if fmt is None and not problems:
+        if listed := [f for f in OPTIONAL_FILES if f in (m_new.get("files") or {})]:
+            add(ARTICLE_FILES_CHECK, *_article_files_check(new_dir, listed))
+        if LINKS_FILE in (m_new.get("files") or {}):      # a pack the guard refuses never passes the gate (RP-3)
+            link_issues = link_problems(new_dir)
+            add(LINKS_CHECK, not link_issues, "; ".join(link_issues[:5]) + ": rebuild the pack with this version"
+                if link_issues else "pack document ids and the relationship's name only")
+        loaded = True
         for profile in m_new.get("profiles", []):
             try:
                 idx = ValidityIndex.load(new_dir, profile=profile)
             except Exception as e:  # a gate reports, it does not crash
                 add(f"loads ({profile})", False, f"{type(e).__name__}: {e}")
+                loaded = False
                 continue
             add(f"loads ({profile})", True, f"{len(idx.docs):,} documents")
             if profile == m_new.get("default_profile"):
@@ -1313,35 +1867,49 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
                     add(name, ok, detail)
             del idx
             gc.collect()
-        d = diff_packs(old, new_dir, on=on, examples=10)
-        compared = d["states"]["compared"] or 1
-        share = d["states"]["changed"] / compared
-        add("state flips", share <= max_flip_share,
-            f"{d['states']['changed']:,} of {d['states']['compared']:,} documents ({share:.2%}; at most "
-            f"{_pct(max_flip_share)})")
-        limit = max_new_conflicts if max_new_conflicts is not None else max(MIN_NEW_CONFLICTS,
-                                                                              d["conflicts"]["old"] // 10)
-        add("new conflicts", d["conflicts"]["delta"] <= limit,
-            f"{d['conflicts']['old']:,} → {d['conflicts']['new']:,} ({d['conflicts']['delta']:+,}; at most +{limit:,})")
-        removed_share = d["documents"]["removed"] / (d["old"]["documents"] or 1)
-        add("removed documents", removed_share <= max_removed_share,
-            f"{d['documents']['removed']:,} of {d['old']['documents']:,} ({removed_share:.2%}; at most "
-            f"{_pct(max_removed_share)})")
-        if max_metadata_flip_share is not None and "metadata_documents" in d["states"]:
-            n_meta, k_meta = d["states"]["metadata_documents"], d["states"]["metadata_changed"]
-            meta_share = k_meta / (n_meta or 1)
-            add(METADATA_FLIP_CHECK, meta_share <= max_metadata_flip_share,
-                f"{k_meta:,} of the {n_meta:,} documents your data covers ({meta_share:.1%}; at most "
-                f"{_pct(max_metadata_flip_share)})")
-        snaps_old = read_manifest(find_pack(old), check_format=False).get("snapshots", {})
-        for src, day in m_new.get("snapshots", {}).items():
-            if snaps_old.get(src) and day < snaps_old[src]:
-                warnings.append(f"{src} data as of {day} is older than the current pack's {snaps_old[src]}")
-        summary = {k: d[k] for k in ("old", "new", "documents", "events", "conflicts", "ids")}
-        summary["states"] = {k: d["states"][k] for k in ("compared", "changed", "flips", "metadata_documents",
-                                                         "metadata_changed") if k in d["states"]}
-    else:
-        summary = None
+        kept = _article_level_kept(find_pack(old), new_dir)
+        if kept is not None:
+            add("article level", *kept)
+        d: dict[str, Any] | None = None
+        if loaded:
+            try:
+                d = diff_packs(old, new_dir, on=on, examples=10)
+            except Exception as e:  # e.g. the current pack no longer loads: reported, never a crash
+                add("compared", False, f"the packs could not be compared: {type(e).__name__}: {e}")
+        if d is not None:
+            compared = d["states"]["compared"] or 1
+            share = d["states"]["changed"] / compared
+            add("state flips", share <= max_flip_share,
+                f"{d['states']['changed']:,} of {d['states']['compared']:,} documents ({share:.2%}; at most "
+                f"{_pct(max_flip_share)})")
+            limit = max_new_conflicts if max_new_conflicts is not None else max(MIN_NEW_CONFLICTS,
+                                                                                  d["conflicts"]["old"] // 10)
+            add("new conflicts", d["conflicts"]["delta"] <= limit,
+                f"{d['conflicts']['old']:,} → {d['conflicts']['new']:,} ({d['conflicts']['delta']:+,}; at most "
+                f"+{limit:,})")
+            removed_share = d["documents"]["removed"] / (d["old"]["documents"] or 1)
+            add("removed documents", removed_share <= max_removed_share,
+                f"{d['documents']['removed']:,} of {d['old']['documents']:,} ({removed_share:.2%}; at most "
+                f"{_pct(max_removed_share)})")
+            if kept is not None and kept[0]:        # both packs have the article level: bound its change
+                for name, ok, detail in _article_checks(d, max_article_removed_share, max_parsed_lost_share):
+                    add(name, ok, detail)
+            if max_metadata_flip_share is not None and "metadata_documents" in d["states"]:
+                n_meta, k_meta = d["states"]["metadata_documents"], d["states"]["metadata_changed"]
+                meta_share = k_meta / (n_meta or 1)
+                add(METADATA_FLIP_CHECK, meta_share <= max_metadata_flip_share,
+                    f"{k_meta:,} of the {n_meta:,} documents your data covers ({meta_share:.1%}; at most "
+                    f"{_pct(max_metadata_flip_share)})")
+            snaps_old = read_manifest(find_pack(old), check_format=False).get("snapshots", {})
+            for src, day in m_new.get("snapshots", {}).items():
+                if snaps_old.get(src) and day < snaps_old[src]:
+                    warnings.append(f"{src} data as of {day} is older than the current pack's {snaps_old[src]}")
+            summary = {k: d[k] for k in ("old", "new", "documents", "events", "conflicts", "ids")}
+            for k in ("article_events", "amendment_parses"):
+                if k in d:
+                    summary[k] = d[k]
+            summary["states"] = {k: d["states"][k] for k in ("compared", "changed", "flips", "metadata_documents",
+                                                             "metadata_changed") if k in d["states"]}
     drift_counts = ({"blocking": len(drift["blocking"]), "warnings": len(drift["warnings"])}
                     if isinstance(drift, dict) else None)
     return {"passed": all(c["passed"] for c in checks), "on": on, "new": m_new.get("name"), "checks": checks,
@@ -1353,19 +1921,26 @@ def gate_packs(old: str | Path, new: str | Path, *, on: str | None = None, max_f
 # broken export (every row "ended", a shifted column) changes most of them, a day's crawl very few.
 METADATA_FLIP_CHECK = "your data's documents"
 ACTIVATE_MAX_METADATA_FLIP_SHARE = 0.10
-CHANGE_CHECKS = ("state flips", "new conflicts", "removed documents", METADATA_FLIP_CHECK)
+CHANGE_CHECKS = ("state flips", "new conflicts", "removed documents", METADATA_FLIP_CHECK, ARTICLE_REMOVED_CHECK,
+                 PARSED_LOST_CHECK)
 
 
 def activation_gate(old: str | Path, new: str | Path, *, enforce_change: bool, on: str | None = None,
                     max_flip_share: float = AUTO_MAX_FLIP_SHARE, max_new_conflicts: int = AUTO_MAX_NEW_CONFLICTS,
                     max_removed_share: float = AUTO_MAX_REMOVED_SHARE,
-                    max_metadata_flip_share: float = ACTIVATE_MAX_METADATA_FLIP_SHARE) -> dict[str, Any]:
+                    max_metadata_flip_share: float = ACTIVATE_MAX_METADATA_FLIP_SHARE,
+                    max_article_removed_share: float = AUTO_MAX_ARTICLE_REMOVED_SHARE,
+                    max_parsed_lost_share: float = AUTO_MAX_PARSED_LOST_SHARE) -> dict[str, Any]:
     """Whether an overlay may become ``current`` (``pack overlay --activate``): :func:`gate_packs` against the pack in
     use with a routine refresh's thresholds. ``enforce_change`` False (the first activation: none of the adopter's
     data is live yet, so its whole effect shows as change) keeps the change checks as information and requires the
-    integrity checks only: format, checksums, drift, every profile loads, the known answers hold."""
+    integrity checks only: format, checksums, drift, every profile loads, the known answers hold, the article level
+    kept. An overlay carries its base's article files as they are: over the same base its article level never
+    changes; over a new base it changes as that base does."""
     report = gate_packs(old, new, on=on, max_flip_share=max_flip_share, max_new_conflicts=max_new_conflicts,
-                        max_removed_share=max_removed_share, max_metadata_flip_share=max_metadata_flip_share)
+                        max_removed_share=max_removed_share, max_metadata_flip_share=max_metadata_flip_share,
+                        max_article_removed_share=max_article_removed_share,
+                        max_parsed_lost_share=max_parsed_lost_share)
     if not enforce_change:
         for c in report["checks"]:
             if c["check"] in CHANGE_CHECKS:
@@ -1378,10 +1953,14 @@ def activation_gate(old: str | Path, new: str | Path, *, enforce_change: bool, o
 def auto_promotion_problems(gate: Any, *, name: str, max_flip_share: float = AUTO_MAX_FLIP_SHARE,
                             max_new_conflicts: int = AUTO_MAX_NEW_CONFLICTS,
                             max_removed_share: float = AUTO_MAX_REMOVED_SHARE,
-                            allow_drift_warnings: bool = False) -> list[str]:
+                            allow_drift_warnings: bool = False,
+                            max_article_removed_share: float = AUTO_MAX_ARTICLE_REMOVED_SHARE,
+                            max_parsed_lost_share: float = AUTO_MAX_PARSED_LOST_SHARE) -> list[str]:
     """Why a person must promote ``name`` (empty: it may be promoted to stable automatically). The gate must have
     passed for this pack, with no gate warning and no drift warning (unless allowed), and the change against the
-    pack it was gated against must stay within the auto thresholds, stricter than the gate's own."""
+    pack it was gated against must stay within the auto thresholds, stricter than the gate's own: with the article
+    level, the article events removed and the amending pairs no longer parsed too, and the first pack that brings
+    the article level at all waits for a person."""
     if not isinstance(gate, dict) or "passed" not in gate or "checks" not in gate:
         return ["the file is not a `pack gate --out` report"]
     problems: list[str] = []
@@ -1411,16 +1990,58 @@ def auto_promotion_problems(gate: Any, *, name: str, max_flip_share: float = AUT
     removed_share = removed / (d["old"]["documents"] or 1)
     if removed_share > max_removed_share:
         problems.append(f"removed documents {removed:,} ({removed_share:.3%}) > {max_removed_share:.2%}")
+    a, p = d.get("article_events"), d.get("amendment_parses")
+    if isinstance(a, dict):
+        if not a.get("old") and a.get("new"):
+            problems.append(f"the article level appears ({a['new']:,} article events, none in the pack it was gated "
+                            "against): a person reviews the first pack with it")
+        art_share = a["removed"] / (a["old"] or 1)
+        if art_share > max_article_removed_share:
+            problems.append(f"article events removed {a['removed']:,} of {a['old']:,} ({art_share:.2%}) > "
+                            f"{max_article_removed_share:.2%}")
+        if not isinstance(p, dict):
+            problems.append("the gate report does not count the amending pairs parsed: rerun `pack gate` with this "
+                            "version")
+    if isinstance(p, dict):
+        lost_share = p["parsed_lost"] / (p["parsed_old"] or 1)
+        if lost_share > max_parsed_lost_share:
+            problems.append(f"parsed pairs lost {p['parsed_lost']:,} of {p['parsed_old']:,} ({lost_share:.2%}) > "
+                            f"{max_parsed_lost_share:.2%}")
     return problems
 
 
 def gate_text(g: dict[str, Any]) -> str:
-    """:func:`gate_packs` for a terminal."""
+    """:func:`gate_packs` for a terminal, with the article level's change when either pack has it."""
     lines = [f"gate for {g['new']} on {g['on']}: {'PASSED' if g['passed'] else 'FAILED'}"]
     lines += [f"  {('PASS' if c['passed'] else 'FAIL') if c.get('enforced', True) else 'INFO'}  {c['check']}: "
               f"{c['detail']}" for c in g["checks"]]
     lines += [f"  WARN  {w}" for w in g["warnings"]]
+    d = g.get("diff") or {}
+    if "article_events" in d:
+        lines.append(f"  {_article_events_text(d['article_events'])}")
+    if "amendment_parses" in d:
+        lines.append(f"  {_parses_text(d['amendment_parses'])}")
     return "\n".join(lines) + "\n"
+
+
+def _article_events_text(a: dict[str, Any]) -> str:
+    ops = "; ".join(f"{what}: " + ", ".join(f"{k} {v:,}" for k, v in a[f"{what}_by_op"].items())
+                    for what in ("added", "removed") if a[f"{what}_by_op"])
+    ev = a.get("evidence")
+    evidence = (f"; evidence only (changes no event links, never counted above): {ev['old']:,} → {ev['new']:,} "
+                f"(+{ev['added']:,} / -{ev['removed']:,})" if isinstance(ev, dict) else "")
+    return (f"article events: {a['old']:,} → {a['new']:,} (+{a['added']:,} / -{a['removed']:,})"
+            + (f"; {ops}" if ops else "") + evidence)
+
+
+def _parses_text(p: dict[str, Any]) -> str:
+    return (f"amending pairs known article by article (parsed): {p['parsed_old']:,} → {p['parsed_new']:,} "
+            f"(+{p['parsed_gained']:,} / -{p['parsed_lost']:,}), of {p['old']:,} → {p['new']:,} pairs")
+
+
+def _article_diff_line(a: dict[str, Any]) -> str:
+    text = _article_events_text(a)
+    return f"- {text[0].upper()}{text[1:]}"
 
 
 def diff_markdown(d: dict[str, Any]) -> str:
@@ -1436,6 +2057,8 @@ def diff_markdown(d: dict[str, Any]) -> str:
              + (f", {d['ids']['to_refresh']:,} to refresh downstream" if "to_refresh" in d["ids"] else ""),
              *([f"- Your data: {d['states']['metadata_changed']:,} of the {d['states']['metadata_documents']:,} "
                 "documents it covers change state"] if "metadata_documents" in d["states"] else []),
+             *([_article_diff_line(d["article_events"])] if "article_events" in d else []),
+             *([f"- A{_parses_text(d['amendment_parses'])[1:]}"] if "amendment_parses" in d else []),
              "", f"## State changes ({d['states']['changed']:,} of {d['states']['compared']:,} documents)", "",
              "| Change | Documents |", "|---|---|"]
     lines += [f"| {k.replace('→', ' → ')} | {v:,} |" for k, v in d["states"]["flips"].items()]

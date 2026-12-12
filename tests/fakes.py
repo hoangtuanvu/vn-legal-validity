@@ -19,6 +19,7 @@ from typing import Any
 from vn_legal_validity.types import (
     STALE_FLAGS,
     AnnotatedHit,
+    ArticleValidity,
     CitationCheck,
     CitationReport,
     Event,
@@ -160,6 +161,21 @@ class FakeIndex:
             sugg = ("Thay bằng " + ", ".join(s.label for s in v.successors)) if v and v.successors else None
             checks.append(CitationCheck(m.group(1), m.start(), m.end(), article, r, v, flag, sugg))
         return CitationReport(on, tuple(checks))
+
+    def article_state(self, doc_id: str, article: str, *, clause: str | None = None, point: str | None = None,
+                      on: str | None = None) -> ArticleValidity:
+        """A listed article is in force, an unlisted one absent; a document without an article list: unverified."""
+        v = self.state(doc_id, on)
+        arts = DOCS[doc_id]["articles"]
+        a = re.sub(r"(?i)^điều\s+", "", str(article)).strip().lower()
+        if v.state != "in_force":
+            st = "not_applicable"
+        elif arts is None:
+            st = "unverified"
+        else:
+            st = "in_force" if a in arts else "absent"
+        return ArticleValidity(doc_id, a, clause, point, v.on, st, (), arts is not None, (), v,
+                               f"Điều {a} {v.label}: {st}")
 
     def repair_prompt(self, report: CitationReport) -> str | None:
         if report.ok:

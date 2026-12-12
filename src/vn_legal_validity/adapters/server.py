@@ -3,8 +3,20 @@ Python, or that call the layer from a gateway (docs/recipes/rest.md, docs/openap
 
     vn-legal-validity serve --pack <pack> --host 0.0.0.0 --port 8080
 
-Dates: ``on`` takes YYYY-MM-DD or D/M/YYYY (default today); a bad date is 400. An unknown pack ``doc_id`` is 404. An
-unresolved or ambiguous reference is not an error: the response carries the resolution and ``validity: null``.
+Dates: ``on`` takes YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY (default today); a bad date is 400. An unknown pack ``doc_id``
+is 404. Every error answer has a ``detail``: a string saying why, or for a request outside the limits (422) FastAPI's
+list of field errors (docs/openapi.json lists the answers per route). An
+unresolved or ambiguous reference is not an error: the response carries the resolution and ``validity: null``. An act
+stored as several pack documents resolves to its canonical document (``method`` ``..._act_group``, ``candidates`` all
+its documents), and every one of its documents has the act's validity.
+Articles (v0.4, the fused profiles): ``/v1/state`` with a reference that names a provision ("Điều 6 Nghị định
+100/2019/NĐ-CP"), or with ``article`` (and ``clause``, ``point``), adds ``article``: the provision's state on the date;
+``clause`` and ``point`` without an article (the parameter or the reference's own) are 400, so is any of the three
+over 16 characters, and given with a reference that names an article they replace that reference's clause and point;
+profile vileon ignores the three and resolves the reference whole, as v0.3 did. ``/v1/check`` gives each citation
+its ``clause``, ``point`` and ``article_validity``, and the report its ``caution_count``; ``/v1/annotate`` gives a hit
+naming a provision its ``article_validity``. An article change's ``attached`` says it changed the regulation issued
+with the document.
 
 Operations (vn_legal_validity.service): optional bearer tokens (401 without one; probes and /metrics stay open),
 ``/livez``, ``/readyz`` (503 until a verified pack is loaded), ``/metrics`` (Prometheus text), one JSON access-log line
@@ -26,16 +38,31 @@ from vn_legal_validity.adapters._common import (
     MAX_ANSWER_CHARS,
     MAX_HITS,
     MAX_REFERENCE_CHARS,
+    article_of,
     hit_ref,
     norm_date,
+    resolve_provision,
     today,
 )
 from vn_legal_validity.service import MAX_BODY_BYTES, Auth, IndexHolder, Metrics, OpsMiddleware
-from vn_legal_validity.types import CitationCheck, Flag, Policy, State, Validity, ValidityIndexProtocol
+from vn_legal_validity.types import (
+    ArticleState,
+    ArticleValidity,
+    CitationCheck,
+    Flag,
+    Policy,
+    State,
+    Validity,
+    ValidityIndexProtocol,
+)
 
+MAX_UNIT_CHARS = 16    # an article, clause or point parameter of /v1/state (the fused profiles; profile vileon ignores them)
+# ... as the schema documents it (the bound is the handler's, so a value v0.3 ignored is never refused by validation)
+_UNIT_SCHEMA: dict[str, Any] = {"anyOf": [{"type": "string", "maxLength": MAX_UNIT_CHARS}, {"type": "null"}]}
 StateName = State      # the contract's literals (types.py), so the models never lag behind the core
 FlagName = Flag
 PolicyName = Policy
+ArticleStateName = ArticleState
 
 ROUTES = ("/healthz", "/livez", "/readyz", "/metrics", "/v1/pack", "/v1/resolve", "/v1/state", "/v1/annotate",
           "/v1/check", "/v1/changes", "/admin/reload", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json")
@@ -92,9 +119,38 @@ class ValidityModel(BaseModel):
     issued: str | None = None
 
 
+class ArticleChangeModel(BaseModel):
+    change_id: str
+    acting_doc_id: str
+    acting_label: str
+    acting_article_no: str | None
+    affected_doc_id: str
+    article_no: str
+    clause: str | None
+    point: str | None
+    op: str
+    effective_date: str | None
+    attached: bool = False      # a unit of the regulation issued with the document (D1)
+
+
+class ArticleValidityModel(BaseModel):
+    doc_id: str
+    article: str
+    clause: str | None
+    point: str | None
+    on: str
+    state: ArticleStateName
+    changes: list[ArticleChangeModel]
+    complete: bool
+    unparsed: list[str]
+    document: ValidityModel
+    text: str
+
+
 class LookupModel(BaseModel):
     resolution: ResolutionModel
     validity: ValidityModel | None
+    article: ArticleValidityModel | None = None
 
 
 class AnnotateRequest(BaseModel):
@@ -111,6 +167,7 @@ class AnnotatedHitModel(BaseModel):
     validity: ValidityModel | None
     badge: str
     rank: int
+    article_validity: ArticleValidityModel | None = None
 
 
 class CheckRequest(BaseModel):
@@ -127,6 +184,9 @@ class CitationCheckModel(BaseModel):
     validity: ValidityModel | None
     flag: FlagName
     suggestion: str | None
+    clause: str | None = None
+    point: str | None = None
+    article_validity: ArticleValidityModel | None = None
 
 
 class CitationReportModel(BaseModel):
@@ -135,18 +195,36 @@ class CitationReportModel(BaseModel):
     stale_count: int
     citations: list[CitationCheckModel]
     repair_prompt: str | None
+    caution_count: int = 0
 
 
 class ReloadRequest(BaseModel):
     pack: str | None = Field(None, max_length=1024, description="a pack path or name; default: the pack being served")
 
 
+class ErrorModel(BaseModel):
+    detail: str
+
+
+def _errors(*codes: int) -> dict[int | str, dict[str, Any]]:
+    """The error answers of a route, for the OpenAPI document: each a JSON object with ``detail``."""
+    what = {400: "A date or a parameter that cannot be read (the detail says which)",
+            401: "Missing or invalid bearer token (when the service runs with tokens)",
+            404: "Unknown doc_id", 413: "Request body over the service's limit",
+            503: "No pack loaded yet"}
+    return {code: {"model": ErrorModel, "description": what[code]} for code in codes}
+
+
 def _validity(v: Validity | None) -> dict[str, Any] | None:
     return None if v is None else {**asdict(v), "in_force": v.in_force}
 
 
+def _article(av: ArticleValidity | None) -> dict[str, Any] | None:
+    return None if av is None else {**asdict(av), "document": _validity(av.document)}
+
+
 def _check(c: CitationCheck) -> dict[str, Any]:
-    return {**asdict(c), "validity": _validity(c.validity)}
+    return {**asdict(c), "validity": _validity(c.validity), "article_validity": _article(c.article_validity)}
 
 
 def _on(value: str | None) -> str:
@@ -223,58 +301,99 @@ def create_app(index: ValidityIndexProtocol | IndexHolder, *, auth: Auth | None 
         _log(request, reload_ok=result["ok"])
         return result if result["ok"] else JSONResponse(status_code=409, content=result)
 
-    @app.get("/v1/pack")
+    @app.get("/v1/pack", responses=_errors(401, 503))
     def pack() -> dict[str, Any]:
         return current().info()
 
-    @app.get("/v1/resolve", response_model=ResolutionModel)
+    @app.get("/v1/resolve", response_model=ResolutionModel, responses=_errors(400, 401, 503))
     def resolve(request: Request, ref: str = Query(max_length=MAX_REFERENCE_CHARS),
                 issuer: str | None = Query(None, max_length=MAX_REFERENCE_CHARS), on: str | None = None) -> Any:
-        r = current().resolve(ref, on=_on(on), issuer=issuer)
+        # the fused profiles read a reference that names a provision as /v1/state does (RC-9); profile vileon resolves
+        # it whole, as v0.3 did
+        r = resolve_provision(current(), ref, _on(on), issuer)[0]
         metrics.count_resolutions("/v1/resolve", [r])
         _log(request, resolved=r.doc_id is not None)
         return asdict(r)
 
-    @app.get("/v1/state", response_model=LookupModel)
+    @app.get("/v1/state", response_model=LookupModel, responses=_errors(400, 401, 404, 503))
     def state(request: Request, doc_id: str | None = Query(None, max_length=MAX_REFERENCE_CHARS),
               ref: str | None = Query(None, max_length=MAX_REFERENCE_CHARS),
-              issuer: str | None = Query(None, max_length=MAX_REFERENCE_CHARS), on: str | None = None) -> Any:
+              issuer: str | None = Query(None, max_length=MAX_REFERENCE_CHARS), on: str | None = None,
+              # (the 16-character bound is documented in the schema and checked by the handler in the fused
+              # profiles only: profile vileon ignores the three parameters, as v0.3 did, whatever they hold, D4)
+              article: str | None = Query(None, json_schema_extra=_UNIT_SCHEMA,
+                                          description="an article number (6, 6a): adds its state"),
+              clause: str | None = Query(None, json_schema_extra=_UNIT_SCHEMA, description=(
+                  "a clause of the article given by article, or named by ref (a clause without an article is 400)")),
+              point: str | None = Query(None, json_schema_extra=_UNIT_SCHEMA, description=(
+                  "a point of that clause, or of the article (a point without an article is 400)"))) -> Any:
         idx = current()
         day = _on(on)
+        fused = getattr(idx, "fused", True) is not False
+        if not fused:
+            article = clause = point = None         # v0.3 had no such parameters: never an answer it did not give
+        elif any(x is not None and len(x) > MAX_UNIT_CHARS for x in (article, clause, point)):
+            raise HTTPException(status_code=400, detail=f"article, clause and point are at most {MAX_UNIT_CHARS} "
+                                                        "characters")
+
+        def need_article(art: str | None, cl: str | None, pt: str | None) -> None:
+            # never a silent article-less answer to a clause asked for (CONS-12); profile vileon has no article level
+            # and answers every request v0.3 answered, as v0.3 did (D4)
+            if (cl or pt) and not art and getattr(idx, "fused", True) is not False:
+                raise HTTPException(status_code=400, detail="clause and point need an article: pass article, or a ref "
+                                                            "that names one ('Điều 6 Nghị định 100/2019/NĐ-CP')")
+
+        def provision(target: str, art: str | None, cl: str | None, pt: str | None) -> dict[str, Any] | None:
+            try:
+                return _article(article_of(idx, target, art, cl, pt, day))
+            except ValueError as e:     # an article, clause or point that cannot be read
+                raise HTTPException(status_code=400, detail=str(e)) from None
+
         if doc_id:
+            need_article(article, clause, point)
             try:
                 v = idx.state(doc_id, day)
             except LookupError:
                 raise HTTPException(status_code=404, detail=f"unknown doc_id: {doc_id}") from None
             _log(request, resolved=True)
-            return {"resolution": {"doc_id": doc_id, "method": "doc_id", "candidates": []}, "validity": _validity(v)}
+            return {"resolution": {"doc_id": doc_id, "method": "doc_id", "candidates": []}, "validity": _validity(v),
+                    "article": provision(doc_id, article, clause, point)}
         if not ref:
             raise HTTPException(status_code=400, detail="pass doc_id or ref")
-        r = idx.resolve(ref, on=day, issuer=issuer)
+        r, art, cl, pt = resolve_provision(idx, ref, day, issuer)
+        asked = bool(article or clause or point)    # the parameters replace the reference's own clause and point
+        art, cl, pt = article or art, (clause if asked else cl), (point if asked else pt)
+        need_article(art, cl, pt)
         metrics.count_resolutions("/v1/state", [r])
         _log(request, resolved=r.doc_id is not None)
-        return {"resolution": asdict(r), "validity": _validity(idx.state(r.doc_id, day) if r.doc_id else None)}
+        if not r.doc_id:
+            return {"resolution": asdict(r), "validity": None, "article": None}
+        return {"resolution": asdict(r), "validity": _validity(idx.state(r.doc_id, day)),
+                "article": provision(r.doc_id, art, cl, pt)}
 
-    @app.post("/v1/annotate", response_model=list[AnnotatedHitModel])
+    @app.post("/v1/annotate", response_model=list[AnnotatedHitModel], responses=_errors(400, 401, 413, 503))
     def annotate(request: Request, body: AnnotateRequest) -> Any:
         day = _on(body.on)
         out = current().annotate(body.hits, day, ref_of=hit_ref, policy=body.policy)
         metrics.count_resolutions("/v1/annotate", [a.resolution for a in out])
         _log(request, hits=len(out), resolved=sum(a.resolution.doc_id is not None for a in out))
         return [{"hit": a.hit, "resolution": asdict(a.resolution), "validity": _validity(a.validity),
-                 "badge": a.badge, "rank": a.rank} for a in out]
+                 "badge": a.badge, "rank": a.rank, "article_validity": _article(getattr(a, "article_validity", None))}
+                for a in out]
 
-    @app.post("/v1/check", response_model=CitationReportModel)
+    @app.post("/v1/check", response_model=CitationReportModel, responses=_errors(400, 401, 413, 503))
     def check(request: Request, body: CheckRequest) -> Any:
         idx = current()
         report = idx.check_answer(body.answer, _on(body.on))
         metrics.count_flags(c.flag for c in report.citations)
         metrics.count_resolutions("/v1/check", [c.resolution for c in report.citations])
-        _log(request, citations=len(report.citations), stale=len(report.stale))
+        cautions = len(getattr(report, "cautions", ()))
+        _log(request, citations=len(report.citations), stale=len(report.stale), cautions=cautions)
         return {"on": report.on, "ok": report.ok, "stale_count": len(report.stale),
-                "citations": [_check(c) for c in report.citations], "repair_prompt": idx.repair_prompt(report)}
+                "citations": [_check(c) for c in report.citations], "repair_prompt": idx.repair_prompt(report),
+                "caution_count": cautions}
 
-    @app.get("/v1/changes", response_model=list[EventModel])
+    @app.get("/v1/changes", response_model=list[EventModel], responses=_errors(400, 401, 503))
     def changes(request: Request, since: str, until: str | None = None) -> Any:
         if not since.strip():
             raise HTTPException(status_code=400, detail="since is required (YYYY-MM-DD or D/M/YYYY)")

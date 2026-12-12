@@ -20,23 +20,29 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from vn_legal_validity import __version__
 from vn_legal_validity.adapters._common import (
     MAX_ANSWER_CHARS,
     MAX_HITS,
     MAX_REFERENCE_CHARS,
+    article_of,
+    describe_act,
     describe_amendments,
     describe_annotations,
+    describe_article,
     describe_report,
     describe_successors,
     describe_unresolved,
     describe_validity,
     hit_ref,
     norm_date,
+    resolve_provision,
     today,
 )
 from vn_legal_validity.service import MAX_BODY_BYTES, Auth, IndexHolder, Metrics, OpsMiddleware
 from vn_legal_validity.types import ValidityIndexProtocol
 
+ARTICLE_INFO_KEYS = ("article_level", "article_events")     # what ValidityIndex.info added in v0.4
 TOOL_NAMES = ("check_validity", "find_successors", "amendment_history", "resolve_reference", "annotate_results",
               "check_citations", "pack_info")
 OPS_ROUTES = ("/livez", "/readyz", "/healthz", "/metrics")
@@ -44,11 +50,15 @@ OPS_ROUTES = ("/livez", "/readyz", "/healthz", "/metrics")
 INSTRUCTIONS = (
     "Kiểm tra hiệu lực văn bản pháp luật Việt Nam theo ngày (dữ liệu ViLeOn và vbpl.vn, không dùng mô hình ngôn ngữ). "
     "Luôn truyền ngày của câu hỏi hoặc của sự việc (date); mặc định là hôm nay. 'Chưa rõ hiệu lực' không có nghĩa là "
-    "còn hiệu lực. Số hiệu trùng nhau (thường là văn bản địa phương) cần thêm cơ quan ban hành (issuer)."
+    "còn hiệu lực. Số hiệu trùng nhau (thường là văn bản địa phương) cần thêm cơ quan ban hành (issuer). Văn bản còn "
+    "hiệu lực vẫn có thể đã bị sửa đổi, bổ sung hoặc bãi bỏ một phần: khi dẫn chiếu một điều, hãy nêu điều đó trong "
+    "tham chiếu (ví dụ 'Điều 6 Nghị định 100/2019/NĐ-CP') để kiểm tra chính điều, khoản đó."
 )
 
 Reference = Annotated[str, Field(description="Văn bản như được viết, ví dụ 'Bộ luật Lao động 10/2012/QH13', "
-                                             "'Nghị định 15/2020/NĐ-CP', hoặc mã văn bản trong gói dữ liệu")]
+                                             "'Nghị định 15/2020/NĐ-CP', hoặc mã văn bản trong gói dữ liệu; có thể "
+                                             "nêu điều, khoản trước ('Điều 6 Nghị định 100/2019/NĐ-CP', 'khoản 2 Điều "
+                                             "5 Luật ...')")]
 Date = Annotated[str | None, Field(description="Ngày cần xét, YYYY-MM-DD hoặc D/M/YYYY (mặc định: hôm nay)")]
 Issuer = Annotated[str | None, Field(description="Cơ quan ban hành, khi số hiệu trùng nhiều văn bản")]
 
@@ -66,7 +76,10 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
             from mcp.server.fastmcp.exceptions import ToolError
         except ImportError as e:
             raise RuntimeError("the MCP server needs the optional extra: pip install 'vn-legal-validity[mcp]'") from e
-    mcp = MCPServer(name, instructions=INSTRUCTIONS)
+    try:        # the package's version in serverInfo, so a client, a registry or a log can tell releases apart (CT-7)
+        mcp = MCPServer(name, instructions=INSTRUCTIONS, version=__version__)
+    except TypeError:  # pragma: no cover - mcp 1.x's FastMCP takes no version (it reports the SDK's)
+        mcp = MCPServer(name, instructions=INSTRUCTIONS)
 
     def current() -> ValidityIndexProtocol:
         idx = holder.current            # read once per call: a reload never changes the index under a call
@@ -96,13 +109,20 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
     @mcp.tool()
     def check_validity(reference: Reference, date: Date = None, issuer: Issuer = None) -> str:
         """Hiệu lực của một văn bản tại một ngày (còn, hết, chưa có hiệu lực, chưa ban hành, ngưng, mâu thuẫn hay chưa
-        rõ), kèm ngày hiệu lực và văn bản thay thế."""
+        rõ), kèm ngày hiệu lực và văn bản thay thế. Khi tham chiếu nêu điều, khoản ('Điều 6 Nghị định
+        100/2019/NĐ-CP'), kèm hiệu lực của chính điều, khoản đó: đã bị bãi bỏ, đã được sửa đổi, bổ sung, chưa có,
+        không có, hay chưa xác định được (văn bản đã sửa đổi một phần nhưng dữ liệu chưa cho biết theo từng điều)."""
         ref_args(reference, issuer)
         on = on_(date)
         index = current()
-        r = index.resolve(reference, on=on, issuer=issuer)
+        r, article, clause, point = resolve_provision(index, reference, on, issuer)
         counted("check_validity", [r])
-        return describe_validity(index.state(r.doc_id, on)) if r.doc_id else describe_unresolved(reference, r, index, on)
+        if not r.doc_id:
+            return describe_unresolved(reference, r, index, on)
+        lines = [describe_validity(index.state(r.doc_id, on)), describe_act(r)]
+        av = article_of(index, r.doc_id, article, clause, point, on)
+        lines.append(describe_article(av) if av is not None else None)
+        return "\n".join(x for x in lines if x)
 
     @mcp.tool()
     def find_successors(reference: Reference, date: Date = None, issuer: Issuer = None) -> str:
@@ -110,7 +130,7 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
         ref_args(reference, issuer)
         on = on_(date)
         index = current()
-        r = index.resolve(reference, on=on, issuer=issuer)
+        r = resolve_provision(index, reference, on, issuer)[0]
         counted("find_successors", [r])
         return describe_successors(index, r.doc_id, on) if r.doc_id else describe_unresolved(reference, r, index, on)
 
@@ -118,12 +138,13 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
     def amendment_history(reference: Reference, date: Date = None,
                           after: Annotated[str | None, Field(description="Chỉ lấy thay đổi từ ngày này")] = None,
                           issuer: Issuer = None) -> str:
-        """Lịch sử sửa đổi, bổ sung, bãi bỏ một phần của một văn bản đến ngày cần xét."""
+        """Lịch sử sửa đổi, bổ sung, bãi bỏ một phần của một văn bản đến ngày cần xét; khi dữ liệu có, kèm các điều,
+        khoản, điểm mà mỗi văn bản sửa đổi đã thay đổi (số hiệu và loại thay đổi: bãi bỏ, sửa đổi, bổ sung)."""
         ref_args(reference, issuer)
         on = on_(date)
         since = on_(after) if after else None
         index = current()
-        r = index.resolve(reference, on=on, issuer=issuer)
+        r = resolve_provision(index, reference, on, issuer)[0]
         counted("amendment_history", [r])
         if not r.doc_id:
             return describe_unresolved(reference, r, index, on)
@@ -136,11 +157,13 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
         ref_args(reference, issuer)
         on = on_(date)
         index = current()
-        r = index.resolve(reference, on=on, issuer=issuer)
+        r = resolve_provision(index, reference, on, issuer)[0]
         counted("resolve_reference", [r])
         if not r.doc_id:
             return describe_unresolved(reference, r, index, on)
-        return f"'{reference}' là văn bản [{r.doc_id}] (cách khớp: {r.method}).\n{describe_validity(index.state(r.doc_id, on))}"
+        act = describe_act(r)
+        return (f"'{reference}' là văn bản [{r.doc_id}] (cách khớp: {r.method}).\n"
+                + (f"{act}\n" if act else "") + describe_validity(index.state(r.doc_id, on)))
 
     @mcp.tool()
     def annotate_results(
@@ -164,7 +187,8 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
     def check_citations(answer: Annotated[str, Field(description="Câu trả lời cần kiểm tra trích dẫn")],
                         date: Date = None) -> str:
         """Kiểm tra các trích dẫn văn bản trong một câu trả lời: hết hiệu lực, chưa ban hành, trùng số hiệu, không tồn
-        tại hoặc điều không có; kèm văn bản thay thế và gợi ý sửa."""
+        tại, điều không có hoặc điều, khoản đã bị bãi bỏ (cần sửa); điều, khoản đã được sửa đổi, bổ sung hoặc chưa xác
+        định được theo từng điều (cần lưu ý); kèm văn bản thay thế và gợi ý sửa."""
         cap(answer, MAX_ANSWER_CHARS, "Câu trả lời")
         on = on_(date)
         index = current()
@@ -177,7 +201,11 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
     @mcp.tool()
     def pack_info() -> str:
         """Thông tin gói dữ liệu hiệu lực: tên, nguồn, ngày cập nhật, số văn bản."""
-        return json.dumps(current().info(), ensure_ascii=False, indent=1, default=str)
+        index = current()
+        info = index.info()
+        if getattr(index, "fused", True) is False:      # profile vileon has no article level: v0.3's text (D4)
+            info = {k: v for k, v in info.items() if k not in ARTICLE_INFO_KEYS}
+        return json.dumps(info, ensure_ascii=False, indent=1, default=str)
 
     return mcp
 

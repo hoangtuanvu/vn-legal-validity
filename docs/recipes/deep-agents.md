@@ -56,7 +56,7 @@ result["validity_report"]   # {"on", "ok", "after_repair", "pack", "data_as_of",
 
 ## The question's date
 
-`as_of` in the input state (ISO or D/M/YYYY), `as_of` in the runtime context, or your own
+`as_of` in the input state (YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY), `as_of` in the runtime context, or your own
 `date_of=lambda state, runtime: ...`. The default is today. A question about a past event (a contract signed in
 2019) should pass that date: the law in force then is the right citation, and it is not flagged.
 
@@ -69,6 +69,13 @@ result["validity_report"]   # {"on", "ok", "after_repair", "pack", "data_as_of",
 | `repair` | One repair turn: `index.repair_prompt(report)` goes to the model as a user message and the agent continues; if the revised answer is still stale, the note is appended | one more model turn, only when stale |
 
 - One repair per invocation. A counter in state (reset by `before_agent`) stops a second one.
+- Article level (0.4.0, fused profiles): a repealed article (`article_repealed`) is stale and is repaired like an
+  ended document; an article that was amended or that the pack cannot tell article by article (`article_amended`,
+  `article_unverified`) is a caution: with `append_note` or `repair` an answer whose only findings are cautions gets
+  the note and never a repair turn. In the fused profiles the note names the cited provision first ("- khoản 2 Điều 6
+  Nghị định …: …"); `stale_note(report, units=False)` gives 0.3's note word for word, and profile `vileon` names the
+  article alone, as 0.3 did. A unit an amendment adds only after the date reads "điều, khoản này chưa có tại ngày
+  này"; an answer that itself says a cited provision was repealed is a mention, never stale.
 - The repair message has an id starting with `vn-legal-validity-repair-`, so your UI and logs can tell it apart.
 - **Streaming UIs.** The check runs after the model has finished its answer. If you stream tokens to the user, the
   first (stale) answer is already on screen when the repair starts. Either buffer the final answer until the agent

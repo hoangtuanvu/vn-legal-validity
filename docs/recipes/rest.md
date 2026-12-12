@@ -7,18 +7,29 @@ kept in the repository as [docs/openapi.json](../openapi.json) (`vn-legal-validi
 | Endpoint | Parameters | Returns |
 |---|---|---|
 | `GET /v1/pack` | – | the pack's manifest summary (`ValidityIndex.info()`) |
-| `GET /v1/resolve` | `ref`, `issuer?`, `on?` | `{"doc_id", "method", "candidates"}`; `doc_id` is null when unresolved or ambiguous |
-| `GET /v1/state` | `doc_id` (a pack id) or `ref` (+ `issuer?`), `on?` | `{"resolution", "validity"}`; `validity` is null when the reference did not resolve |
-| `POST /v1/annotate` | `{"hits": [...], "on"?, "policy"?}` | each hit with its resolution, validity, `badge` and `rank` after the policy |
-| `POST /v1/check` | `{"answer", "on"?}` | `{"on", "ok", "stale_count", "citations": [...], "repair_prompt"}` |
+| `GET /v1/resolve` | `ref`, `issuer?`, `on?` | `{"doc_id", "method", "candidates"}`; `doc_id` is null when unresolved or ambiguous; in the fused profiles a reference that names a provision ("Điều 6 Nghị định …") resolves its document, as `/v1/state` does (the provision itself: `/v1/state`) |
+| `GET /v1/state` | `doc_id` (a pack id) or `ref` (+ `issuer?`), `on?`, `article?`, `clause?`, `point?` | `{"resolution", "validity", "article"}`; `validity` is null when the reference did not resolve; `article` (v0.4) is the provision's verdict when the reference or `article` names one (fused profiles; null in profile `vileon`, which ignores `article`, `clause` and `point` as 0.3 did) |
+| `POST /v1/annotate` | `{"hits": [...], "on"?, "policy"?}` | each hit with its resolution, validity, `badge` and `rank` after the policy; a hit that names a provision also gets `article_validity` |
+| `POST /v1/check` | `{"answer", "on"?}` | `{"on", "ok", "stale_count", "caution_count", "citations": [...], "repair_prompt"}`; each citation has its `clause`, `point` and `article_validity` |
 | `GET /v1/changes` | `since`, `until?` | change events effective in the range |
 | `GET /livez` · `/readyz` · `/healthz` | – | process alive · a verified pack is loaded (503 before) · the older combined check |
 | `GET /metrics` | – | Prometheus text |
 | `POST /admin/reload` | `{"pack"?}`, admin token | reload the pack (or another one) without downtime |
 
-- Dates (`on`, `since`, `until`): YYYY-MM-DD or D/M/YYYY; default today in Vietnam (UTC+7); anything else is **400**.
+- Dates (`on`, `since`, `until`): YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY; default today in Vietnam (UTC+7); anything else
+  is **400**.
+- Every error answer has a `detail`: a string saying why (400, 401, 404, 409, 413, 503), or, for a request outside
+  the limits below (**422**), FastAPI's list of field errors (each with the field, the reason and the value given);
+  [docs/openapi.json](../openapi.json) lists each route's answers.
 - An unknown pack `doc_id` is **404**. An unresolved or ambiguous reference is **not** an error: 200 with the
-  resolution (method `number_ambiguous` lists the candidates; pass `issuer`).
+  resolution (method `number_ambiguous` lists the candidates; pass `issuer`). An act stored as several pack documents
+  resolves to the act: `method` ends in `_act_group` and `candidates` lists all its documents, the canonical one first.
+- `/v1/state` in the fused profiles: a reference may name the provision first ("Điều 7 khoản 2 …"); `clause` and
+  `point` without an article (the parameter or the reference's own) are **400**, and given with a reference that names
+  an article they replace that reference's clause and point; `article`, `clause` and `point` are at most 16 characters
+  each (**400** above). Profile `vileon` resolves the reference whole and ignores the three parameters, as 0.3 did. An
+  article change's `attached` is true when it changed the regulation issued with the document (its Điều 1-5 share
+  their numbers with the document's own: the verdict is then a caution).
 - Hits: reference strings, or objects with `vv_doc_id` (a pack id) or `ref` / `number` / `so_ky_hieu` and
   optionally `issuer` / `co_quan_ban_hanh`. Your own `doc_id` or `id` comes back untouched and is never read as a
   pack id.
@@ -61,8 +72,8 @@ for a terminal.
 single host, reload in place: send SIGHUP (reloads `$VN_LEGAL_VALIDITY_PACK`, e.g. after swapping what
 `/packs/current` points to) or `POST /admin/reload {"pack": "/packs/<new>"}` with `VN_LEGAL_VALIDITY_ADMIN_TOKEN`
 (a separate token). The new pack is verified before the swap; requests in flight finish on the old one; a failed
-reload answers **409** and the old pack keeps serving. A hot reload holds two packs for a moment and the memory
-allocators keep most of it: plan ~2 GiB (see the numbers below).
+reload answers **409** and the old pack keeps serving. A hot reload holds two packs for a moment: plan ≥ 704 MiB
+for one reload, 1 GiB for repeated ones (see the numbers below).
 
 **Limits.** Request bodies over 4 MiB are **413** (`--max-body-bytes`); an answer over 200,000 characters, more than
 1,000 hits, or a reference, issuer or doc id over 300 characters is **422**. `--limit-concurrency N` answers **503**
@@ -77,14 +88,19 @@ SIGTERM; `--no-docs` drops `/docs`, `/redoc` and `/openapi.json`.
 | `GET /v1/state` | 1,210 req/s, p99 1.6 ms | 2,295 req/s, p99 7.5 ms |
 | `POST /v1/check` (1,800 characters, 4 citations) | 711 req/s, p99 2.3 ms | 1,003 req/s, p99 13.4 ms |
 
-Memory: ~610 MiB resident once settled, up to ~1 GiB while loading; ~1.4–1.9 GiB after hot reloads (the old pack is
-freed; its memory stays with the allocators and is reused). Scale out with more pods, not workers.
+Memory (Linux containers on a host whose transparent-huge-page mode is `always`, 2026-12-12; docs/requirements.md):
+314-317 MiB resident once settled (337-338 MiB with the article-level files), 514 / 539-542 MiB after one hot reload;
+the smallest limit that serves is 416 MiB (384 MiB with one CPU), a hot reload needs 640 MiB (704 MiB with the
+article-level files, where the reload guard counts them). The service tells polars' allocator to give freed memory
+back at once (`_RJEM_MALLOC_CONF`, unless set) and turns transparent huge pages off for its own process
+(`VN_LEGAL_VALIDITY_THP=system` keeps the host's setting, at a cost: docs/requirements.md §2.6). Scale out with more
+pods, not workers.
 
 ## Docker
 
 ```bash
 docker build -f deploy/Dockerfile -t vn-legal-validity:dev \
-  --build-arg VERSION=0.2.0 --build-arg REVISION=$(git rev-parse HEAD) --build-arg SOURCE=<repository URL> .
+  --build-arg VERSION=<version> --build-arg REVISION=$(git rev-parse HEAD) --build-arg SOURCE=<repository URL> .
 docker run --rm -p 8080:8080 -v /path/to/vileon-2.0.0+vbpl-8977887:/packs/current:ro \
   -e VN_LEGAL_VALIDITY_API_TOKENS="$TOKEN" vn-legal-validity:dev
 docker run --rm -p 8765:8765 -v /path/to/pack:/packs/current:ro -e VN_LEGAL_VALIDITY_HEALTH_PORT=8765 \
@@ -121,4 +137,5 @@ helm install vv deploy/helm/vn-legal-validity --set pack.existingClaim= \
 - Security context: non-root, no privilege escalation, all capabilities dropped, read-only root filesystem (an
   emptyDir at `/tmp`), seccomp RuntimeDefault, and no `runAsUser`/`fsGroup` so OpenShift's restricted SCC can assign
   them.
-- Memory: requests 768 Mi, limit 2 Gi (the numbers above); with rolling updates only, 1 Gi is enough.
+- Memory: requests 512 Mi, limit 1536 Mi (the chart's defaults: room for repeated hot reloads); with rolling updates
+  only, 512 Mi is enough.

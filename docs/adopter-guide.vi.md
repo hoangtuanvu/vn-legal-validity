@@ -23,12 +23,17 @@ vn-legal-validity serve --pack current --watch                               # d
 
 - Python 3.11 trở lên; Linux hoặc macOS (`current` là một symlink; Windows chưa hỗ trợ).
 - Lệnh `pack overlay --activate`, đo với gói 169.632 văn bản ([requirements.md](requirements.md)):
-  - trong container Linux (ảnh build từ `deploy/Dockerfile`): đỉnh khoảng 850 MiB, khoảng 8 giây mỗi lần; giới hạn
-    bộ nhớ 1 GiB chạy được, 768 MiB thì bị dừng vì thiếu bộ nhớ;
-  - trên macOS cùng lệnh hiện khoảng 1,2 GB và 6,5 giây (bộ cấp phát của macOS giữ lại các trang đã giải phóng).
+  - trong container Linux (ảnh nền python:3.12-slim-bookworm, giới hạn bộ nhớ 1 GiB, đo ngày 2026-12-12): đỉnh
+    650-651 MiB với gói nền đã phát hành, 660-662 MiB với gói có dữ liệu cấp điều; trước khi CLI tự đặt tuỳ chọn bộ
+    cấp phát và tắt huge pages, lệnh này dùng tới khoảng 850 MiB và bị dừng ở giới hạn 768 MiB;
+  - trên macOS cùng lệnh hiện khoảng 1,2 GB và 6,5 giây (đo ngày 2026-12-10; bộ cấp phát của macOS giữ lại các trang
+    đã giải phóng).
 
-  Mỗi gói khoảng 20 MB đĩa.
-- Dịch vụ: theo [requirements.md](requirements.md) (giới hạn bộ nhớ tối thiểu 448 MiB; nạp lại nóng cần ≥ 768 MiB).
+  Mỗi gói khoảng 15 MB đĩa (15,4 MiB khi gói nền có dữ liệu cấp điều).
+- Dịch vụ: theo [requirements.md](requirements.md) (giới hạn bộ nhớ tối thiểu 416 MiB; nạp lại nóng cần ≥ 640 MiB,
+  gói có dữ liệu cấp điều cần ≥ 704 MiB). Các mức này đúng cả trên máy Linux để transparent huge pages ở chế độ
+  `always`: dịch vụ và các lệnh CLI tự tắt huge pages cho tiến trình của chính chúng. Đừng đặt
+  `VN_LEGAL_VALIDITY_THP=system` (biến này giữ nguyên cài đặt của máy, khi đó cần thêm khoảng 100 MiB).
 - Không cần mạng khi chạy.
 
 ## 2. Gói nền
@@ -40,14 +45,17 @@ ra bản mới (`vn-legal-validity pack upstream` cho biết).
   trước khi cài):
 
   ```bash
-  vn-legal-validity pack pull vileon-2.0.0+vbpl-8977887 \
+  vn-legal-validity pack pull vileon-2.0.0+vbpl-8977887+art-705ade5 \
       --url https://github.com/hoangtuanvu/vn-legal-validity/releases/download
   ```
 
 - Hoặc build một lần từ nguồn, như mục Quickstart của README (`pack build --vileon … --vbpl …`).
 
 Gói nằm trong thư mục gói: mặc định `~/.cache/vn-legal-validity/packs`, đổi bằng biến `VN_LEGAL_VALIDITY_PACKS`. Các gói
-có dữ liệu của bạn và link `current` nằm cùng thư mục với gói nền.
+có dữ liệu của bạn và link `current` nằm cùng thư mục với gói nền. Nếu gói nền có dữ liệu cấp điều (gói phát hành
+`vileon-2.0.0+vbpl-8977887+art-705ade5`, hoặc gói build bằng `pack build --texts`, docs/design.md §11), gói có dữ liệu
+của bạn giữ nguyên các file cấp điều và các liên kết bãi bỏ của nó; lệnh `pack overlay` của bản 0.3.2 bỏ mất chúng,
+nên hãy tạo lại lớp phủ bằng bản 0.4.0.
 
 ## 3. Xuất dữ liệu của bạn
 
@@ -67,7 +75,7 @@ Một file CSV (UTF-8, có dòng tiêu đề), Parquet hoặc JSON Lines; mỗi 
 
 Tình trạng theo cách ghi của vbpl.vn: Còn hiệu lực → `in_force`; Hết hiệu lực toàn bộ, Không còn phù hợp → `ended`;
 Hết hiệu lực một phần → `partly_ended`; Ngưng hiệu lực → `suspended`; Chưa có hiệu lực → `not_yet_effective`; Chưa
-xác định → `unknown`. Ngày ghi `YYYY-MM-DD` hoặc `D/M/YYYY`.
+xác định → `unknown`. Ngày ghi `YYYY-MM-DD`, `D/M/YYYY` hoặc `DD-MM-YYYY`.
 
 Ví dụ (dữ liệu giả): [examples/metadata-example.csv](../examples/metadata-example.csv).
 
@@ -133,7 +141,7 @@ gói mới, kiểm checksum, rồi đổi trong lúc vẫn phục vụ (đo trê
 Docker: chưa có ảnh công khai, nên build ảnh từ mã nguồn (trong thư mục repository), một lần cho mỗi phiên bản:
 
 ```bash
-docker build -f deploy/Dockerfile -t vn-legal-validity:0.3.2 .
+docker build -f deploy/Dockerfile -t vn-legal-validity:<phiên bản> .
 ```
 
 Chạy dịch vụ (thư mục gói trên máy chủ: `/srv/packs`, gắn chỉ đọc). Ảnh đặt sẵn `VN_LEGAL_VALIDITY_PACK=/packs/current`
@@ -141,7 +149,7 @@ và chạy được với bất kỳ UID nào:
 
 ```bash
 docker run -d -p 8080:8080 -v /srv/packs:/packs:ro -e VN_LEGAL_VALIDITY_API_TOKENS="$TOKEN" \
-    vn-legal-validity:0.3.2 vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
+    vn-legal-validity:<phiên bản> vn-legal-validity serve --host 0.0.0.0 --port 8080 --watch
 ```
 
 Link `current` là tương đối (chỉ chứa tên gói), nên đúng cả trên máy chủ lẫn trong container.
@@ -167,7 +175,7 @@ với UID của chủ thư mục; giới hạn 1 GiB là đủ:
 ```bash
 docker run --rm --user "$(id -u):$(id -g)" --memory=1g \
     -v /srv/packs:/packs -v /srv/exports:/exports:ro -e VN_LEGAL_VALIDITY_PACKS=/packs \
-    vn-legal-validity:0.3.2 vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
+    vn-legal-validity:<phiên bản> vn-legal-validity pack overlay vileon-2.0.0+vbpl-8977887 \
     --metadata /exports/trang-thai.csv --activate --keep 7
 ```
 
@@ -275,6 +283,7 @@ bại.
 | `kept apart: N issuer missing` | văn bản địa phương thiếu `issuer` (ở dòng của bạn, hoặc ở văn bản trong gói nền) và ngày ban hành không trùng đúng một văn bản | thêm `issuer`, hoặc ghi đúng `issue_date` |
 | dịch vụ không đổi gói | thiếu `--watch`, `--pack` không phải `current`, hoặc gói mới lỗi | xem log `pack_watch` và metric `vn_legal_validity_pack_watch_checks_total{result="failed"}` |
 | ngày nào cũng ra mã 4 | ngưỡng quá chặt so với nhịp thay đổi của bạn | xem `pack diff`; nới ngưỡng (mục 7) |
+| container bị dừng vì thiếu bộ nhớ (mã 137) dù giới hạn ≥ 416 MiB; `doctor` báo `huge pages WARN` | máy Linux để transparent huge pages ở `always` và tiến trình giữ nguyên cài đặt đó (`VN_LEGAL_VALIDITY_THP=system`) | bỏ biến đó (mặc định dịch vụ tự tắt huge pages), hoặc đặt chế độ của máy là `madvise`/`never`, hoặc tăng giới hạn khoảng 100 MiB |
 
 Xem thêm: [metadata-source.md](metadata-source.md) (quy tắc ghép và thứ tự ưu tiên giữa các nguồn),
 [updates.md](updates.md) (nhịp cập nhật), [production.md](production.md) (vận hành), và notebook

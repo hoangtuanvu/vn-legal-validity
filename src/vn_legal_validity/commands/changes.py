@@ -14,6 +14,7 @@ import sys
 from typing import Any
 
 from vn_legal_validity.commands import _index, _io
+from vn_legal_validity.dates import DateError, norm_date
 from vn_legal_validity.types import ValidityIndexProtocol
 
 FIELDS = ("event_id", "source", "kind", "effective_date", "acting_doc_id", "acting_label", "affected_doc_id",
@@ -58,7 +59,13 @@ def run(args: argparse.Namespace, name: str) -> int:
     except _index.IndexUnavailable as e:
         print(f"vn-legal-validity {name}: {e}", file=sys.stderr)
         return 2
-    rows = change_rows(index, args.since, args.until, evidence=args.evidence)
+    try:
+        if not str(args.since).strip():     # a blank --since is no date (the REST service answers 400 too)
+            raise DateError(norm_date(args.since)[1])
+        rows = change_rows(index, args.since, args.until, evidence=args.evidence)
+    except DateError as e:                  # a date --since or --until cannot be read: one line, exit 2
+        print(str(e), file=sys.stderr)
+        return 2
     if args.format == "json":
         text = json.dumps(rows, ensure_ascii=False, indent=1)
     else:

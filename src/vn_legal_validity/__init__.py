@@ -1,8 +1,15 @@
 """vn-legal-validity: the validity layer for Vietnamese legal AI (docs/design.md)."""
 
 from vn_legal_validity.types import (
+    ARTICLE_OPS,
+    ARTICLE_STALE_FLAGS,
+    CAUTION_FLAGS,
     STALE_FLAGS,
     AnnotatedHit,
+    ArticleChange,
+    ArticleIndexProtocol,
+    ArticleState,
+    ArticleValidity,
     CitationCheck,
     CitationReport,
     Event,
@@ -16,7 +23,7 @@ from vn_legal_validity.types import (
     ValidityIndexProtocol,
 )
 
-__version__ = "0.3.2"
+__version__ = "0.4.0"
 
 
 def __getattr__(name: str):  # the index is imported lazily so `import vn_legal_validity` stays light
@@ -31,5 +38,7 @@ def __getattr__(name: str):  # the index is imported lazily so `import vn_legal_
     raise AttributeError(name)
 
 
-__all__ = ["STALE_FLAGS", "AnnotatedHit", "CitationCheck", "CitationReport", "Event", "Flag", "Policy", "Resolution",
-           "Source", "State", "Successor", "Validity", "ValidityIndex", "PackError", "ValidityIndexProtocol", "__version__"]
+__all__ = ["ARTICLE_OPS", "ARTICLE_STALE_FLAGS", "CAUTION_FLAGS", "STALE_FLAGS", "AnnotatedHit", "ArticleChange",
+           "ArticleIndexProtocol", "ArticleState", "ArticleValidity", "CitationCheck", "CitationReport", "Event",
+           "Flag", "Policy", "Resolution", "Source", "State", "Successor", "Validity", "ValidityIndex", "PackError",
+           "ValidityIndexProtocol", "__version__"]

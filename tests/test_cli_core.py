@@ -47,6 +47,19 @@ def test_state_resolve_check(fused_pack, monkeypatch, capsys, tmp_path) -> None:
 def test_missing_pack_is_reported(monkeypatch, tmp_path, capsys) -> None:
     monkeypatch.setenv("VN_LEGAL_VALIDITY_PACKS", str(tmp_path))
     monkeypatch.delenv("VN_LEGAL_VALIDITY_PACK", raising=False)
-    assert main(["state", "45/2019/QH14"]) == 1
+    assert main(["state", "45/2019/QH14"]) == 2          # an error, not "not resolved" (1): CONS-6
+    assert "build one" in capsys.readouterr().err
+    assert main(["resolve", "45/2019/QH14"]) == 2
     assert "build one" in capsys.readouterr().err
     assert main(["selftest"]) == 1
+
+
+def test_check_says_why_it_cannot_read_the_answer(fused_pack, tmp_path, capsys) -> None:
+    """The answer text given where a file name goes (or a file that is not UTF-8) is a clear error, exit 2."""
+    assert main(["check", "--pack", str(fused_pack), "Theo Điều 35 Bộ luật Lao động 10/2012/QH13"]) == 2
+    err = capsys.readouterr().err
+    assert "cannot read 'Theo Điều 35 Bộ luật Lao động 10/2012/QH13': no such file" in err and "stdin" in err
+    f = tmp_path / "utf16.txt"
+    f.write_bytes("Điều 35".encode("utf-16"))
+    assert main(["check", "--pack", str(fused_pack), str(f)]) == 2
+    assert "not UTF-8 text" in capsys.readouterr().err

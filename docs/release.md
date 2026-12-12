@@ -18,15 +18,36 @@
 - The format version goes up on any change a reader of the previous version would misread: a column removed,
   renamed or re-typed, a file added that readers must use, a changed meaning. Adding a column readers may ignore
   does not change it.
-- A pack name says what it was built from (`vileon-<version>+vbpl-<revision>`). A published pack never changes:
-  `pack publish` refuses a name that exists. Consumers pin the name; `pack pull` checks the archive's sha256 and
-  every file's checksum.
+- A pack name says what it was built from: `vileon-<version>+vbpl-<revision>`, then `+art-<texts revision>` with the
+  article-level files (`pack build --texts`) and `+meta-<digest>` for an adopter's overlay (each revision or digest
+  cut to 7 characters). A published pack never changes: `pack publish` refuses a name that exists. Consumers pin the
+  name; `pack pull` checks the archive's sha256 and every file's checksum.
 - A pack built with `--evidence` holds sentences quoted from document text and is never published (NOTICE.md).
+- A pack built with `--texts` holds only numbers, codes, dates and ids derived from the amending documents' texts
+  (NOTICE.md); `vileon-2.0.0+vbpl-8977887+art-705ade5` is published. Its `format_version` stays 1, so
+  0.3.2 reads it and ignores the article-level files and the document links.
+- The publish guard (`pack publish`, `pack archive`) refuses what is not metadata: a manifest listing a file that is not
+  a pack file (or leaving a base file out), one article-level file without the other, a base file column outside the
+  pack's contract, any value in `events.evidence` or `articles.heading` whatever `evidence_included` says (so a
+  0.2.0-built pack, which kept headings, is never published), parquet footer keys other than `ARROW:schema` or
+  metadata in the Arrow schema, an article-level value of another form than an id, a number, a code or a date, and
+  text in the manifest's `stats.articles`; a file it cannot read is named as a problem, never a traceback. The
+  optional columns of `article_events.parquet` travel (`attached`, `narrowed` and `evidence_only`, Boolean;
+  `uncertain_from`, a date or empty), and so does a pack without them. The document links
+  (`document_links.parquet`) travel when they hold pack document ids and the relationship's name only. `pack gate`
+  runs the same checks on the files a pack lists (`article files`, `document links`), so a pack the guard refuses
+  never passes the gate or activates as an overlay. `pack pull` stays lenient on purpose about extra optional files
+  (an older reader installs a newer pack), but strict about the archive: it refuses a member the published manifest
+  does not name, an archive that unpacks to more than the download bound (both before writing it), and a manifest
+  without its file list.
+- Tokens go only to their URL's origin: a registry or KG token is dropped on any redirect to another scheme, host or
+  port, and on any redirect to plain http, even on the same host.
 
 ## Releasing
 
-1. Set `__version__` in `src/vn_legal_validity/__init__.py`, add the changelog section `## <version> (<date>)` and
-   merge to `main` with green checks.
+1. Set `__version__` in `src/vn_legal_validity/__init__.py` and the chart's `version` and `appVersion` in
+   `deploy/helm/vn-legal-validity/Chart.yaml`, add the changelog section `## <version> (<date>)` and merge to `main`
+   with green checks.
 2. Tag `v<version>` on that commit and push the tag. The `release` workflow checks that the tag matches
    `__version__`, builds the wheel and sdist, checks them with `twine check` and publishes them to PyPI through
    Trusted Publishing (no stored token).

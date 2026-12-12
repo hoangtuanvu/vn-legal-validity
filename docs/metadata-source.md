@@ -39,9 +39,9 @@ CSV (UTF-8 with a header row), Parquet, or JSON Lines; one row per document.
 | `doc_type`, `title` | optional | for documents the pack does not know yet |
 | `id` | optional | the adopter's own id, kept as provenance (never read as a pack id) |
 
-Dates: `YYYY-MM-DD` or `D/M/YYYY`. vbpl.vn's statuses map as: Còn hiệu lực → `in_force`; Hết hiệu lực toàn bộ, Không
-còn phù hợp → `ended`; Hết hiệu lực một phần → `partly_ended`; Ngưng hiệu lực → `suspended`; Chưa có hiệu lực →
-`not_yet_effective`; Chưa xác định → `unknown`.
+Dates: `YYYY-MM-DD`, `D/M/YYYY` or `DD-MM-YYYY`. vbpl.vn's statuses map as: Còn hiệu lực → `in_force`; Hết hiệu lực toàn
+bộ, Không còn phù hợp → `ended`; Hết hiệu lực một phần → `partly_ended`; Ngưng hiệu lực → `suspended`; Chưa có hiệu lực
+→ `not_yet_effective`; Chưa xác định → `unknown`.
 
 A row without a number is skipped and counted. A bad status or date, or a row with no `as_of`, fails the whole
 build with the row numbers, so a broken export never reaches a pack.
@@ -70,6 +70,11 @@ can resolve and date like any other.
   "UBND thành phố Hưng Yên" are two (a province and a city); a field that says only "UBND" names none. A joint
   document's issuers ("Bộ Tài chính, Bộ Y tế") count one by one.
 
+An act stored as several pack documents (a ViLeOn document and vbpl.vn records that the crosswalk could not pair,
+docs/design.md §11.7) is one candidate, its canonical document: a row that joins it gives its facts to every document
+of the act, and successor numbers can name such an act. `stats.metadata.matched` counts rows; `matched_act_documents`
+counts the other documents of the acts that received a row's facts.
+
 `pack overlay` and `pack build --metadata` print and record (`stats.metadata`) the rows kept apart this way:
 `kept_apart_issuer_differs` (a document had the number but another body's issuer) and `kept_apart_no_issuer` (an
 issuer was missing where it would decide), with examples in `stats.metadata.crosswalk`. Rows kept apart become new
@@ -89,6 +94,10 @@ documents, so a reference to that number then needs the issuer to resolve; fill 
 6. A conflict between ViLeOn and vbpl stays a conflict: the metadata never resolves it silently.
 7. Successor numbers become `replaced` events when the number names exactly one document and no source links the
    pair yet.
+8. The rules beside the statuses (0.4.0, docs/design.md §5.3) apply here too, and the metadata counts as a source
+   that affirms: a vbpl.vn repeal link makes a document `conflict` only when no in-force claim of ViLeOn or of the
+   metadata was made as of the link's date or later, and an act that only amends an ended act stays in force when
+   the metadata says so as of a date after that end.
 
 Profile `vileon` ignores the metadata, and a pack built without it is unchanged.
 
@@ -115,8 +124,10 @@ row), the join statistics (matched, metadata-only documents, rejected year misma
   the new pack or fixes the export.
 - `pack activate NAME` points `current` at a verified pack: an override after review, or a rollback. `--keep N` deletes
   the base's older overlays beyond the N newest, never the active one, the previous one or a base pack.
-- Resources, measured in the image with the 169k-document pack: about 850 MiB at peak and 8 s per run; a 768 MiB
-  limit is killed, 1 GiB works.
+- Resources, measured on 2026-12-12 on the image's base (python:3.12-slim-bookworm) under a 1 GiB limit: a peak of
+  650-651 MiB over the 0.3.2 pack and 660-662 MiB over the 0.4.0 pack (before the CLI set its allocator
+  option and turned transparent huge pages off: about 850 MiB, and a 768 MiB limit was killed); about 15 MiB of disk
+  per overlay.
 
 ## Whose data it is
 

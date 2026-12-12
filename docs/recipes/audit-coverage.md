@@ -47,7 +47,15 @@ vn-legal-validity audit answers.jsonl --text-field answer --id-field id --date-f
   date, the share citing a document that had ended, was not yet issued, or was suspended on the answer's date.
   Answers that cite nothing, or only references the pack cannot resolve, are left out of the rate and counted apart.
 - The summary also gives the citation-level rate and the count of each flag (`ok`, `ended`, `not_issued`,
-  `forthcoming`, `suspended`, `conflict`, `unknown`, `ambiguous`, `not_found`, `phantom_article`).
+  `forthcoming`, `suspended`, `conflict`, `unknown`, `ambiguous`, `not_found`, `phantom_article`, and since 0.4.0
+  `article_repealed`, `article_amended`, `article_unverified`).
+- Article level (0.4.0, docs/design.md §11): the stale-citation rate above keeps its definition (documents only);
+  the summary adds the share of answers citing a repealed article (`article_repealed_rate`, and per citation
+  `citation_article_repealed_rate`) and the cautions apart (`answers_with_caution`, `caution_citations`), with
+  `article_level` saying whether the pack has the article files (without them, citations into partly changed laws
+  are `article_unverified`). These columns come with the fused profiles (`audit` uses the pack's default profile,
+  `vileon+vbpl` for a pack with vbpl.vn's metadata); in profile `vileon` the summary, its keys and its Markdown are
+  0.3's exactly.
 - `--per-answer` writes one line per answer: id, date, flags, and each stale reference with its suggested successor.
   It is for the customer's editors and stays inside. It holds references, not the answer text.
 

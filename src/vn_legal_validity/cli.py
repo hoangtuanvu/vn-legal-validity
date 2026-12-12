@@ -8,6 +8,11 @@ import importlib
 import sys
 from collections.abc import Sequence
 
+# Before any command imports polars: a one-shot command loads the whole pack too, so polars' allocator is told to give
+# freed memory back at once, as the services do (an operator's _RJEM_MALLOC_CONF wins). `selftest` in a Linux container
+# with 18 CPUs: 544-576 MiB without it, 384 MiB with it (FIX-MEM-1).
+from vn_legal_validity import _allocator  # noqa: F401  (imported for its effect)
+
 COMMANDS: dict[str, tuple[str, str]] = {
     "pack": ("vn_legal_validity.commands.pack", "build a data pack from ViLeOn (and vbpl.vn) tables, or show one"),
     "selftest": ("vn_legal_validity.commands.selftest", "load the pack, check its checksums and answer known questions"),

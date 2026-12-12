@@ -86,3 +86,44 @@ def test_cli_sample_and_score(fused_pack, tmp_path, capsys) -> None:
     capsys.readouterr()
     assert main(["audit-pack", "score", str(out), "--json"]) == 1           # nothing judged yet: the gate is closed
     assert json.loads(capsys.readouterr().out)["passed"] is False
+
+
+def _twin_act_index(fused_pack, profile: str):
+    """The synthetic fused pack plus one law stored as two documents (invented): ViLeOn's document, in force from
+    2021-01-01, and a vbpl.vn record of it that gives another effective date (2021-07-01)."""
+    import polars as pl
+
+    from vn_legal_validity.index import ValidityIndex
+    from vn_legal_validity.pack import read_manifest, read_tables
+    from vn_legal_validity.vendor import vnlegal_text as V
+
+    t = dict(read_tables(fused_pack))
+    number = "761/2020/QH14"
+    key = V.docnum_key(number)
+    common = {"number": number, "doc_type": "Luật", "title": "Luật Mẫu Kiểm Tra", "vileon_status_text_conflict": None,
+              "vbpl_end_date": None}
+    rows = [{**common, "doc_id": "AU1", "source": "vileon", "vileon_id": "AU1", "vbpl_id": None, "number_key": key,
+             "vbpl_key": None, "title_core": "Mẫu Kiểm Tra", "issuer": None, "scope": None,
+             "vileon_issue_date": "2020-06-17", "vileon_effective_date": "2021-01-01", "vileon_expiry_date": None,
+             "vileon_validity": "in_force", "vileon_status_text_conflict": False, "vbpl_issue_date": None,
+             "vbpl_effective_date": None, "vbpl_status": None},
+            {**common, "doc_id": "vbpl:AU1b", "source": "vbpl", "vileon_id": None, "vbpl_id": "AU1b", "number_key": None,
+             "vbpl_key": key, "title_core": None, "issuer": "Quốc hội", "scope": "Trung ương",
+             "vileon_issue_date": None, "vileon_effective_date": None, "vileon_expiry_date": None,
+             "vileon_validity": None, "vbpl_issue_date": "2020-06-17", "vbpl_effective_date": "2021-07-01",
+             "vbpl_status": "Còn hiệu lực"}]
+    t["documents"] = pl.concat([t["documents"], pl.DataFrame(rows, schema=t["documents"].schema)])
+    return ValidityIndex(fused_pack, read_manifest(fused_pack), t, profile)
+
+
+def test_the_start_of_a_document_of_an_act_stored_twice_is_the_acts(fused_pack) -> None:
+    """TWIN.md §8: the sheet took a document's start from its own record, while its state and end are the act's;
+    a reviewer saw "in force" with a start after the date. The start is the act's now (fused profiles)."""
+    idx = _twin_act_index(fused_pack, "vileon+vbpl")
+    rows = {r["id"]: r for r in sample_sheet(idx, n=len(idx.docs), on="2021-03-01", stratify=("state",), seed=1)}
+    record, law = rows["vbpl:AU1b"], rows["AU1"]
+    assert record["our_state"] == law["our_state"] == "in_force"
+    assert record["start"] == law["start"] == "2021-01-01" == idx.state("vbpl:AU1b", "2021-03-01").start
+    vileon = _twin_act_index(fused_pack, "vileon")              # profile vileon: each document as before
+    assert {r["id"]: r for r in sample_sheet(vileon, n=len(vileon.docs), on="2021-03-01", stratify=("state",),
+                                             seed=1)}["AU1"]["start"] == "2021-01-01"

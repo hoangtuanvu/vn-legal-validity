@@ -45,7 +45,8 @@ refresh:
   metadataFile: status.csv     # the export's file name in that claim (CSV, Parquet or JSON Lines)
   keep: 5                      # older overlays kept besides the active and the previous one
   extraArgs: []                # e.g. ["--metadata-name", "crawl export"]
-  # Measured in the image with the 169k-document pack: ~850 MiB peak, ~8 s; a 768 MiB limit is killed.
+  # Measured 2026-12-12 on the image's base with the 169k-document pack under a 1Gi limit: 650-662 MiB peak
+  # (before the CLI set its allocator option and turned huge pages off: ~850 MiB, and 768 MiB was killed).
   resources:
     requests:
       cpu: 250m
@@ -81,11 +82,15 @@ service:
   port: 80
   mcpPort: 8765
 
-# Measured with the fused pack (169k documents), one process, 2026-12-09: ~320 MiB resident once settled, ~580 MiB
-# at peak while loading and verifying, ~500 MiB after one hot reload (SIGHUP or /admin/reload, which briefly holds
-# two packs). Change packs with rolling updates (new pods); the 1536Mi limit leaves room for a hot reload.
-# The smallest limit that serves is 448Mi; a hot reload needs a limit of at least 768Mi (below it the reload guard
-# refuses and the current pack keeps serving). Details: docs/requirements.md.
+# Measured 2026-12-12 (docs/requirements.md): 314-317 MiB resident once settled (337-338 MiB with the article-level
+# files), 452-467 MiB peak while loading, 490-549 MiB after one hot reload (SIGHUP or /admin/reload, which briefly
+# holds two packs).
+# The smallest limit that serves is 416Mi; a hot reload needs at least 640Mi (704Mi with the article-level files,
+# where the reload guard counts them); 1Gi allows repeated reloads. Change packs with rolling updates (new pods).
+# The chart sets no CPU limit, so pods see every CPU of the node: the service's own allocator setting
+# (_RJEM_MALLOC_CONF, set by `serve` and `mcp`) is what keeps memory independent of the node's size, and turning
+# transparent huge pages off for its own process (unless VN_LEGAL_VALIDITY_THP=system) what keeps it independent of
+# the node's huge-page mode.
 resources:
   requests:
     cpu: 100m
