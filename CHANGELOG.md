@@ -250,6 +250,11 @@ surface.
 - New in 0.4.0 and fixed before release: the texts dataset's tree listing followed a `Link: rel="next"` to any URL (now
   only pages on the Hugging Face endpoint); the publish guard's Arrow schema reader took exponential time on a schema
   with shared children (now linear and bounded, failing closed).
+- Known, not fixed upstream: four advisories against orjson 3.13.0 and earlier (PYSEC-2026-4403 to 4406: key
+  substitution by hash collisions and a use-after-free in `loads`, heap overflows in `dumps`), published 2026-12-08 to
+  10, with no fixed orjson release yet. orjson reaches an install only through the optional `langchain` extra
+  (`langgraph-sdk`, `langsmith`); this package never calls it. The dependency audit skips those four ids until a fixed
+  orjson is locked.
 
 ### Notes
 - **0.3.2's memory figures were too low for Linux hosts with many CPUs.** 0.3.2's README, requirements, runbook, adopter

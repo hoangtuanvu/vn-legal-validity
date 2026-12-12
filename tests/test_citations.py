@@ -14,6 +14,7 @@ import unicodedata
 
 import pytest
 
+from tests.timing import limit
 from vn_legal_validity import citations as C
 from vn_legal_validity.citations import (
     MAX_RANGE,
@@ -429,5 +430,5 @@ def test_the_fused_reading_is_fast_on_long_answers() -> None:
     for name, text in cases.items():
         t0 = time.perf_counter()
         fused_citations(text)
-        assert time.perf_counter() - t0 < 1.0, name
+        assert time.perf_counter() - t0 < limit(1.0), name
     assert re.match(r"^\d", str(MAX_SHARED))

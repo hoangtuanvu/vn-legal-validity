@@ -41,7 +41,12 @@ case "$target" in
   audit)
     mkdir -p artifacts
     uv export --frozen --all-groups --no-emit-project --format requirements-txt -o artifacts/requirements.txt >/dev/null
-    uvx --from 'pip-audit>=2.7' pip-audit --requirement artifacts/requirements.txt --disable-pip --progress-spinner off
+    # orjson <= 3.13.0 (PYSEC-2026-4403..4406, published 2026-12-08..10): no fixed release yet. orjson comes only through
+    # the optional langchain extra (langgraph-sdk, langsmith); this package never calls it. Skipped on the owner's
+    # decision (2026-12-12); drop these four when orjson ships a fix and the lock takes it (CHANGELOG 0.4.0, Security).
+    uvx --from 'pip-audit>=2.7' pip-audit --requirement artifacts/requirements.txt --disable-pip --progress-spinner off \
+      --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 \
+      --ignore-vuln PYSEC-2026-4406
     ;;
   helm)
     helm lint deploy/helm/vn-legal-validity

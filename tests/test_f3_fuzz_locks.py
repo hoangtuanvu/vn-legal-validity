@@ -20,6 +20,7 @@ import unicodedata
 import pytest
 
 from tests.synth_articles import ON, world_index
+from tests.timing import limit
 from vn_legal_validity import amendments
 from vn_legal_validity.amendments import REASONS, parse_document
 
@@ -204,5 +205,5 @@ def test_hostile_answers_are_checked_in_linear_time_with_bounded_citations(world
             times.append(time.perf_counter() - t0)
             assert len(rep.citations) <= 200
         best.append(min(times))
-    assert best[1] < 2.0
+    assert best[1] < limit(2.0)
     assert best[1] <= 8 * 1.5 * best[0] + 0.05      # 8 times the input: linear, with room for noise

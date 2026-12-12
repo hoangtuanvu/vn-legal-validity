@@ -13,6 +13,7 @@ import tracemalloc
 
 import pytest
 
+from tests.timing import limit
 from vn_legal_validity.amendments import logical_lines, parse_document
 
 HEAD = ("NGHỊ ĐỊNH Sửa đổi, bổ sung một số điều của Nghị định số 7/2031/NĐ-CP\n"
@@ -50,4 +51,4 @@ def test_one_long_paragraph_of_wrapped_lines_joins_in_linear_time() -> None:
     lines = logical_lines(text)
     took = time.perf_counter() - t0
     assert len(lines) == 3
-    assert took < 1.5, f"{took:.2f} s for {len(text):,} characters (linear: ~0.2 s)"
+    assert took < limit(1.5), f"{took:.2f} s for {len(text):,} characters (linear: ~0.2 s)"
