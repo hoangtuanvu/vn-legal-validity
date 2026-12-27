@@ -20,6 +20,10 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      # a shared runner is several times slower than a laptop: the timing tests' absolute limits x4 (tests/timing.py);
+      # their linear-growth checks stay as they are
+      VN_LEGAL_VALIDITY_TIME_SCALE: "4"
     strategy:
       fail-fast: false
       matrix:
