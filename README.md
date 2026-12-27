@@ -7,7 +7,7 @@ replaced it, and do the citations in an answer still hold. Deterministic: no LLM
   `resolve`, `state`, `annotate` (validity badges on search hits, optional demote/filter), `check_answer`
   (stale, not-yet-issued, ambiguous or phantom citations, with successors), `changes_since`.
 - **Adapters** (extras): `mcp` (MCP server), `langchain` (middleware for LangChain v1 / Deep Agents), `milvus`
-  (validity fields and date filters), `server` (REST, Docker, Helm).
+  (validity fields and date filters), `server` (REST, Docker, Helm), `query` (read-only SQL over the validity views).
 
 ## Install
 
@@ -140,6 +140,7 @@ limits: docs/design.md §11.
 | Milvus (incl. GPU / cuVS indexes) | `enrich(rows, index, ref_of)` at indexing time, `filter_expr("2026-12-09")` at query time, `changed_rows(index, since)` to refresh | [docs/recipes/milvus.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/recipes/milvus.md) |
 | Any stack (REST) | `vn-legal-validity serve --pack <pack>`; `deploy/Dockerfile` (runs as any UID, pack at `/packs/current`); `deploy/helm/vn-legal-validity` | [docs/recipes/rest.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/recipes/rest.md) |
 | Answer banks, caches, a customer's corpus | `vn-legal-validity audit answers.jsonl`, `coverage documents.csv --number-col ...`, `changes --since ...` (aggregates only; no answer or document text leaves) | [docs/recipes/audit-coverage.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/recipes/audit-coverage.md) |
+| Lists, counts and joins over many documents (SQL) | `vn-legal-validity mcp --pack <pack> --query [--kg <DIR>]` adds `describe_kg` and `query_kg`; in process, `kg_tools(KGStore.open(index))` | [docs/recipes/query.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/recipes/query.md) |
 
 `examples/agent_e2e.py` runs offline: an agent, a search tool over a tiny synthetic corpus and the middleware; it
 shows a badge, a stale citation caught and the repair turn (`--pack <pack>` for the real index, `--deep` for Deep

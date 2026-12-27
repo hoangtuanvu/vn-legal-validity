@@ -2,6 +2,30 @@
 
 Versions follow docs/release.md (semver; the contract in `types.py` is v1; packs carry a `format_version`).
 
+## 0.5.0 (2026-12-27)
+
+Queryable validity (docs/design.md §12): lists, counts and joins over many documents with one read-only SQL tool, with
+validity always from `ValidityIndex`.
+
+### Added
+- `ValidityIndex.timeline(doc_id)`: a document's maximal intervals of one state, each equal to what `state()` returns on
+  every date inside it.
+- `vn_legal_validity.views.build_views(index)`: the validity views (docs, validity_segments, successions, events,
+  articles, article_events, kg_info), core, polars only.
+- The `query` extra (duckdb) and `adapters/query.py`: `KGStore`, a read-only DuckDB over the views and an optional local
+  ViLeOn KG (`--kg DIR`), behind a guard (one SELECT, an allow-list, limits), with a state badge on every doc id.
+- MCP tools `describe_kg` and `query_kg`, opt-in with `vn-legal-validity mcp --query [--kg DIR] [--views-cache DIR]`.
+- `kg_tools(store)` in the `langchain` adapter: the same two tools for Deep Agents, in process.
+- `examples/kg_query_demo/`: a local demo page for the query layer, scripted presets with no model and live Deep Agents
+  runs, every result badged with its validity.
+- docs/recipes/query.md: the views, the badges, the refusals, the limits and the security model.
+
+### Security
+- Known, not fixed upstream: an advisory against Pillow 13.0.0 and earlier (CVE-2026-137940: integer division and
+  modulo in `ImageMath` can crash the process on a crafted TIFF), published 2026-12-22, with no fixed Pillow release
+  yet. Pillow reaches only the `notebooks` dependency group (through matplotlib, for the charts in notebook 03), never
+  an install of this package, which never imports it. The dependency audit skips that id until a fixed Pillow is locked.
+
 ## 0.4.0 (2026-12-12)
 
 Article-level validity (docs/design.md §11): a citation of a repealed, amended or unverifiable article of a partly

@@ -8,6 +8,7 @@ import unicodedata
 
 import pytest
 
+from tests.timing import limit
 from vn_legal_validity.amendments import (
     METHOD,
     OPS,
@@ -437,7 +438,7 @@ def test_the_parse_is_deterministic_and_linear() -> None:
     text = "Điều 1. Sửa đổi, bổ sung một số điều của Nghị định số 7/2031/NĐ-CP\n" + items + "x " * 20000
     start = time.perf_counter()
     first = parse_document(text)
-    assert time.perf_counter() - start < 5
+    assert time.perf_counter() - start < limit(5)
     assert first == parse_document(text)
     assert target_of(text, "7/2031/NĐ-CP").items_seen == 900
 

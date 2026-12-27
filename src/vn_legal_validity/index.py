@@ -68,6 +68,8 @@ from vn_legal_validity.pack import (
 from vn_legal_validity.pack import verify as verify_pack
 from vn_legal_validity.types import (
     ARTICLE_OPS,
+    OPEN_END,
+    OPEN_START,
     AnnotatedHit,
     ArticleChange,
     ArticleValidity,
@@ -76,6 +78,7 @@ from vn_legal_validity.types import (
     Event,
     Policy,
     Resolution,
+    Segment,
     Source,
     Successor,
     Validity,
@@ -1658,6 +1661,52 @@ class ValidityIndex:
                                          for s, k, h, eff in walk), sources=sources, pack=self.name,
                         data_as_of=data_as_of, stale_data=on > add_days(data_as_of, STALE_AFTER_DAYS),
                         text=self._text(d, f, on, st, note, end, partial, walk), issued=issue)
+
+    def timeline(self, doc_id: str) -> list[Segment]:
+        """The document's validity as segments (docs/design.md §12.2): the maximal spans ``[valid_from, valid_to)`` in
+        which ``state(doc_id, d).state`` and ``.partial`` do not change, from OPEN_START to OPEN_END without a gap.
+        KeyError when not in the pack, as :meth:`state`. The rules are never restated: the rules compare a date only
+        with dates the data give, so the state can change only on such a date or the day after it; each of those days
+        is a probe, and a segment holds what :meth:`state` computes on its first probe."""
+        d = self._require(doc_id)
+        days = self._state_dates(d)
+        if self.fused:      # D9 reads two more: a repealing act's date (_repeal_link), an amended act's end (_spent)
+            days.update(day for day, _ in self._link_candidates(d))
+            spent = self._amends_only(d)
+            if spent is not None:       # the end of the act it only amends, and that act's own state
+                days |= {spent[1], *self._state_dates(self.docs[spent[0]])}
+        # no segment starts on the open end: [OPEN_END, OPEN_END) would hold no date
+        probes = sorted({OPEN_START, *days, *(add_days(c, 1) for c in days if c < OPEN_END)} - {OPEN_END})
+        segs: list[Segment] = []
+        for p in probes:
+            st = self.doc_state(d.doc_id, p)
+            partial = st == "in_force" and self._partial(d, p)          # exactly what state() computes
+            if segs and (segs[-1].state, segs[-1].partial) == (st, partial):
+                continue
+            if segs:
+                segs[-1] = dataclasses.replace(segs[-1], valid_to=p)
+            segs.append(Segment(p, OPEN_END, st, partial))
+        return segs
+
+    def _state_dates(self, d: Doc) -> set[str]:
+        """The dates the state rules compare a date with for ``d``: the snapshots; the dates of ``d``, of the facts its
+        state is decided on (:meth:`_facts`) and of its act's documents; the adopter's dates for them; the effective
+        dates of the events on them and by them; the act's dated ends and earliest amendment."""
+        members = self._fusion_members(d.doc_id)
+        out: set[str | None] = {self.snapshot, *self.as_of.values()}
+        for f in (self._facts(d), *(self.docs[m] for m in members)):
+            out.update((f.v_issue, f.v_effective, f.v_expiry, f.b_issue, f.b_effective, f.b_end))
+        for m in members:
+            meta = self._meta.get(m)
+            if meta is not None:
+                out.update((meta.issue, meta.effective, meta.end, meta.as_of))
+            out.update(e.effective_date for e in self.changes_in.get(m, ()))
+            out.update(e.effective_date for e in self.changes_out.get(m, ()))
+        act = self._act(d.doc_id) if self.fused else None
+        if act is not None:
+            out.update((*act.b_ends, act.first_amend))
+        out.discard(None)
+        return out
 
     # ---------------------------------------------------------------------------------------------- resolution
     def resolve_number(self, text: str) -> Resolution:

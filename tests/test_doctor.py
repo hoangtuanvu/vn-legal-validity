@@ -25,7 +25,7 @@ def test_a_healthy_install_passes_and_describes_the_pack(fused_pack, capsys, mon
     assert code == 0 and s["python"] == s["pack"] == s["format"] == s["checksums"] == s["data age"] == "pass"
     assert r["pack"]["data_as_of"] == "2026-11-08" and r["pack"]["age_days"] == 12
     assert s["memory"] in ("pass", "warn") and r["memory_mib"] > 0
-    assert set(r["extras"]) == {"mcp", "server", "milvus", "langchain"}
+    assert set(r["extras"]) == {"mcp", "server", "milvus", "langchain", "query"}
 
 
 def test_old_data_is_a_warning_not_a_failure(fused_pack, capsys, monkeypatch) -> None:

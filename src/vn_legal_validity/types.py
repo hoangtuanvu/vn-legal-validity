@@ -105,6 +105,24 @@ class Successor:
     label: str
 
 
+OPEN_START = "0001-01-01"
+"""``Segment.valid_from`` of a document's first segment: since always."""
+OPEN_END = "9999-12-31"
+"""``Segment.valid_to`` of a document's last segment: open. Sentinels, never None, so ``valid_from <= d < valid_to`` selects a
+segment's dates in Python and in SQL alike (a NULL bound would silently drop rows)."""
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A document's validity over a span of dates (``ValidityIndex.timeline``, v0.5): ``state`` and ``partial`` are what
+    ``ValidityIndex.state`` returns on every date of ``[valid_from, valid_to)``, and the neighbouring segments differ."""
+
+    valid_from: str             # ISO date; OPEN_START for "since always"
+    valid_to: str               # ISO date, exclusive; OPEN_END for "open"
+    state: State
+    partial: bool
+
+
 @dataclass(frozen=True)
 class Event:
     event_id: str

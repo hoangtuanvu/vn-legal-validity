@@ -35,11 +35,12 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable, Collection, Iterable, Sequence
-from typing import Annotated, Any, Literal, NotRequired
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired
 
 try:
     from langchain.agents.middleware.types import AgentMiddleware, AgentState, PrivateStateAttr, hook_config
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.tools import BaseTool, StructuredTool
 except ImportError as e:  # pragma: no cover - exercised only without the extra
     raise ImportError("vn_legal_validity.adapters.langchain needs the langchain extra: "
                       "pip install 'vn-legal-validity[langchain]'") from e
@@ -49,6 +50,9 @@ from vn_legal_validity import resolutions as _resolutions
 from vn_legal_validity.adapters._common import NOT_YET_VI
 from vn_legal_validity.citations import unit_name
 from vn_legal_validity.types import AnnotatedHit, CitationReport, Policy, ValidityIndexProtocol
+
+if TYPE_CHECKING:   # query.py imports duckdb: only the query extra needs it
+    from vn_legal_validity.adapters.query import KGStore
 
 log = logging.getLogger(__name__)
 
@@ -362,4 +366,25 @@ class ValidityMiddleware(AgentMiddleware):
         return self._check(state, runtime)
 
 
-__all__ = ["KWARG", "REPAIR_ID_PREFIX", "ValidityMiddleware", "ValidityState", "report_to_dict", "stale_note"]
+def kg_tools(store: KGStore) -> list[BaseTool]:
+    """`describe_kg` and `query_kg` over one KGStore (the same two tools the MCP server serves; needs the query
+    extra to build the store, not to import this module). A refused query comes back as text for the model."""
+    from vn_legal_validity.adapters.query import DESCRIBE_KG_DOC, QUERY_KG_DOC, QueryRefused
+
+    def describe_kg() -> str:
+        return store.describe()
+
+    def query_kg(sql: str, as_of: str, max_rows: int = 50) -> tuple[str, dict[str, Any]]:
+        try:
+            result = store.query(sql, as_of, max_rows=max_rows)
+        except QueryRefused as e:
+            return f"{e} [{e.rule}]", {"refused": e.rule, "message": str(e)}
+        return result.text, result.as_dict()
+
+    return [StructuredTool.from_function(describe_kg, name="describe_kg", description=DESCRIBE_KG_DOC),
+            StructuredTool.from_function(query_kg, name="query_kg", description=QUERY_KG_DOC,
+                                         response_format="content_and_artifact")]
+
+
+__all__ = ["KWARG", "REPAIR_ID_PREFIX", "ValidityMiddleware", "ValidityState", "kg_tools", "report_to_dict",
+           "stale_note"]

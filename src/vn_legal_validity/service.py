@@ -179,6 +179,8 @@ class Metrics:
         self._sum: dict[str, float] = {}
         self._flags: dict[str, int] = {}
         self._resolutions: dict[tuple[str, str], int] = {}
+        self._queries: dict[str, int] = {}
+        self._query_rows = 0
         self._auth_failures = 0
         self._fresh_section: tuple[Any, dict[str, Any]] | None = None     # (pack identity, freshness section)
         self._fresh_estimate: tuple[Any, dict[str, Any]] | None = None    # ((pack identity, day), estimate)
@@ -205,6 +207,12 @@ class Metrics:
                 self._resolutions.setdefault((route, o), 0)
             for r in resolutions:
                 self._resolutions[(route, outcome(r))] += 1
+
+    def count_query(self, outcome: str, rows: int) -> None:
+        """One query_kg call: ``outcome`` is "ok" or the rule that refused it; ``rows`` the rows it showed."""
+        with self._lock:
+            self._queries[outcome] = self._queries.get(outcome, 0) + 1
+            self._query_rows += rows
 
     def count_auth_failure(self) -> None:
         with self._lock:
@@ -244,6 +252,7 @@ class Metrics:
             flags = dict(self._flags)
             resolutions = dict(self._resolutions)
             auth_failures = self._auth_failures
+            queries, query_rows = dict(self._queries), self._query_rows
         out: list[str] = []
 
         def metric(name: str, kind: str, help_: str, samples: Iterable[str]) -> None:
@@ -272,6 +281,13 @@ class Metrics:
                "corpus or crawler changed how it writes references.",
                [f"vn_legal_validity_resolutions_total{_labels(route=r, outcome=o)} {n}"
                 for (r, o), n in sorted(resolutions.items())])
+        if queries:
+            metric("vn_legal_validity_queries_total", "counter", "query_kg calls by outcome: ok, or the rule that "
+                   "refused the query.",
+                   [f"vn_legal_validity_queries_total{_labels(service=self.service, outcome=o)} {n}"
+                    for o, n in sorted(queries.items())])
+            metric("vn_legal_validity_query_rows_total", "counter", "Rows query_kg showed.",
+                   [f"vn_legal_validity_query_rows_total{_labels(service=self.service)} {query_rows}"])
         metric("vn_legal_validity_auth_failures_total", "counter", "Requests refused for a missing or wrong bearer token.",
                [f"vn_legal_validity_auth_failures_total {auth_failures}"])
         if holder is not None:
@@ -340,7 +356,8 @@ def _safe_info(index: Any) -> dict[str, Any]:
 class IndexHolder:
     """The index being served. A request reads ``holder.current`` once and uses that index to the end, so a reload (an
     atomic attribute swap) never changes the index under a request in flight. One reload runs at a time; a failed one
-    keeps the index being served."""
+    keeps the index being served. Each of ``on_reload`` is called with the index a reload swapped in (the query
+    views follow it: adapters/query.py)."""
 
     def __init__(self, index: Any, *, loader: Callable[[str | None], Any] | None = None, pack_ref: str | None = None,
                  verified: bool = True) -> None:
@@ -353,6 +370,7 @@ class IndexHolder:
         self.reloads = {"ok": 0, "error": 0}
         self.follow: ChannelFollower | None = None     # set when the service follows a registry channel (E7)
         self.watch: PackWatcher | None = None          # set when the service follows a moving link (--watch)
+        self.on_reload: list[Callable[[Any], None]] = []
         self._lock = threading.Lock()
 
     @property
@@ -389,6 +407,11 @@ class IndexHolder:
             self.last_error = None
             self.reloads["ok"] += 1
             seconds = round(time.perf_counter() - started, 3)
+            for hook in self.on_reload:     # in reload order (under the lock); one that fails fails no reload
+                try:
+                    hook(new)
+                except Exception:
+                    log.exception("a pack reload hook failed", extra={"fields": {"event": "pack_reload_hook"}})
         release_memory()        # the old index is unreachable once requests in flight finish: hand its memory back
         log.info("pack reloaded", extra={"fields": {"event": "pack_reload", "ok": True, "pack": self.name,
                                                     "previous": previous, "seconds": seconds}})

@@ -16,7 +16,8 @@ request, a request-body cap, and SIGHUP reloading the pack.
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any, Literal
+import logging
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -42,6 +43,11 @@ from vn_legal_validity.adapters._common import (
 from vn_legal_validity.service import MAX_BODY_BYTES, Auth, IndexHolder, Metrics, OpsMiddleware
 from vn_legal_validity.types import ValidityIndexProtocol
 
+if TYPE_CHECKING:
+    from vn_legal_validity.adapters.query import KGStores
+
+log = logging.getLogger("vn_legal_validity.mcp")
+
 ARTICLE_INFO_KEYS = ("article_level", "article_events")     # what ValidityIndex.info added in v0.4
 TOOL_NAMES = ("check_validity", "find_successors", "amendment_history", "resolve_reference", "annotate_results",
               "check_citations", "pack_info")
@@ -61,11 +67,15 @@ Reference = Annotated[str, Field(description="Văn bản như được viết, v
                                              "5 Luật ...')")]
 Date = Annotated[str | None, Field(description="Ngày cần xét, YYYY-MM-DD hoặc D/M/YYYY (mặc định: hôm nay)")]
 Issuer = Annotated[str | None, Field(description="Cơ quan ban hành, khi số hiệu trùng nhiều văn bản")]
+QUERY_INSTRUCTIONS = (" Với danh sách, số lượng hoặc liên kết giữa nhiều văn bản, đọc describe_kg rồi dùng query_kg "
+                      "(as_of là ngày của câu hỏi); với một văn bản cụ thể, dùng check_validity trước.")
 
 
 def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-legal-validity",
-                 metrics: Metrics | None = None) -> Any:
-    """The MCP server over an index, or over an IndexHolder (each tool call reads the index being served once)."""
+                 metrics: Metrics | None = None, kg: KGStores | None = None) -> Any:
+    """The MCP server over an index, or over an IndexHolder (each tool call reads the index being served once).
+    With ``kg`` (adapters/query.py), two more tools: describe_kg and query_kg, whose views follow the holder's
+    reloads."""
     holder = index if isinstance(index, IndexHolder) else IndexHolder(index)
     try:  # mcp 2.x renamed FastMCP to MCPServer
         from mcp.server.mcpserver import MCPServer
@@ -77,9 +87,9 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
         except ImportError as e:
             raise RuntimeError("the MCP server needs the optional extra: pip install 'vn-legal-validity[mcp]'") from e
     try:        # the package's version in serverInfo, so a client, a registry or a log can tell releases apart (CT-7)
-        mcp = MCPServer(name, instructions=INSTRUCTIONS, version=__version__)
+        mcp = MCPServer(name, instructions=INSTRUCTIONS + (QUERY_INSTRUCTIONS if kg else ""), version=__version__)
     except TypeError:  # pragma: no cover - mcp 1.x's FastMCP takes no version (it reports the SDK's)
-        mcp = MCPServer(name, instructions=INSTRUCTIONS)
+        mcp = MCPServer(name, instructions=INSTRUCTIONS + (QUERY_INSTRUCTIONS if kg else ""))
 
     def current() -> ValidityIndexProtocol:
         idx = holder.current            # read once per call: a reload never changes the index under a call
@@ -207,7 +217,43 @@ def build_server(index: ValidityIndexProtocol | IndexHolder, *, name: str = "vn-
             info = {k: v for k, v in info.items() if k not in ARTICLE_INFO_KEYS}
         return json.dumps(info, ensure_ascii=False, indent=1, default=str)
 
+    if kg is not None:
+        _register_query_tools(mcp, kg, current, metrics, ToolError)
+        holder.on_reload.append(kg.serve)       # a reload retires the store it replaces, though no call comes
     return mcp
+
+
+def _register_query_tools(mcp: Any, kg: KGStores, current: Any, metrics: Metrics | None, tool_error: Any) -> None:
+    from vn_legal_validity.adapters.query import DESCRIBE_KG_DOC, QUERY_KG_DOC, QueryRefused
+
+    def counted(outcome: str, rows: int = 0) -> None:
+        if metrics is not None:
+            metrics.count_query(outcome, rows)
+
+    def answer(call: Any) -> Any:
+        """One call's result, or the tool error the agent reads: never a stack trace or the SQL text. A failure of
+        either tool (a views build that failed after a reload included) is counted by its rule."""
+        try:
+            return call(kg.get(current()))      # the index being served, read once per call: a reload never answers old
+        except QueryRefused as e:
+            counted(e.rule)
+            raise tool_error(f"{e} [{e.rule}]") from None
+        except Exception:
+            counted("error")
+            log.exception("the KG tool failed")
+            raise tool_error("The query failed: try a simpler one. [error]") from None
+
+    @mcp.tool(description=DESCRIBE_KG_DOC)
+    def describe_kg() -> str:
+        return str(answer(lambda store: store.describe()))
+
+    @mcp.tool(description=QUERY_KG_DOC)
+    def query_kg(sql: Annotated[str, Field(description="Một câu SELECT (DuckDB)")],
+                 as_of: Annotated[str, Field(description="Ngày của câu hỏi, YYYY-MM-DD (bắt buộc)")],
+                 max_rows: Annotated[int, Field(description="Số dòng tối đa trả về")] = 50) -> str:
+        result = answer(lambda store: store.query(sql, as_of, max_rows=max_rows))
+        counted("ok", result.shown)
+        return str(result.text)
 
 
 def http_app(server: Any, holder: IndexHolder, *, path: str = "/mcp", stateless: bool = False,

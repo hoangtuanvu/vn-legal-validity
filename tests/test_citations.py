@@ -169,7 +169,7 @@ def test_the_contract_is_read_in_linear_time(name, text) -> None:
     t0 = time.perf_counter()
     parse_contract(text)
     quoted_spans(text)
-    assert time.perf_counter() - t0 < 1.0, name
+    assert time.perf_counter() - t0 < limit(1.0), name
 
 
 # --------------------------------------------------------------------------------------------- the fused reading

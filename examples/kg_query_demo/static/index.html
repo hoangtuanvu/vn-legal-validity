@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Legal KG Query</title>
+<script>
+  /* Theme before first paint: #theme= in the URL, then the saved choice, then the OS setting. Dark unless one of them says light. */
+  (function () {
+    var t = (/theme=(dark|light)/.exec(location.hash) || [])[1];
+    if (!t) { try { t = localStorage.getItem('kgq-theme'); } catch (e) { t = null; } }
+    if (t !== 'dark' && t !== 'light') t = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the run</a>
+
+<header class="topbar">
+  <h1 class="app-name">Legal KG Query <span class="app-sub">vn-legal-validity demo</span></h1>
+  <fieldset class="theme">
+    <legend class="sr-only">Theme</legend>
+    <div class="seg seg-sm" id="theme-seg">
+      <label><input type="radio" name="theme" value="dark"><span class="tick" data-icon="tick"></span>Dark</label>
+      <label><input type="radio" name="theme" value="light"><span class="tick" data-icon="tick"></span>Light</label>
+    </div>
+  </fieldset>
+</header>
+
+<section class="status" aria-label="Data loaded">
+  <dl class="facts" id="facts"></dl>
+</section>
+
+<div class="layout">
+  <aside class="controls" aria-label="Question setup">
+    <section class="ctl">
+      <label class="ctl-label" for="as-of">Question date <span class="mono">(as_of)</span></label>
+      <div class="row">
+        <input type="date" id="as-of" aria-describedby="as-of-hint stale-note">
+        <button type="button" class="btn btn-sm" id="today">Today</button>
+      </div>
+      <p class="hint" id="as-of-hint">States are computed for <b class="mono" id="as-of-iso"></b>.</p>
+      <p class="inline-note warn" id="stale-note" hidden></p>
+    </section>
+
+    <fieldset class="ctl">
+      <legend class="ctl-label">Mode</legend>
+      <div class="seg">
+        <label><input type="radio" name="mode" value="live" aria-describedby="mode-hint"><span class="tick" data-icon="tick"></span>Live</label>
+        <label><input type="radio" name="mode" value="scripted" aria-describedby="mode-hint"><span class="tick" data-icon="tick"></span>Scripted</label>
+      </div>
+      <p class="hint" id="mode-hint"></p>
+    </fieldset>
+
+    <section class="ctl presets" aria-labelledby="presets-h">
+      <h2 class="ctl-label" id="presets-h">Preset question</h2>
+      <div id="preset-groups"></div>
+    </section>
+
+    <section class="ctl" aria-labelledby="own-h">
+      <h2 class="ctl-label" id="own-h">Your own question</h2>
+      <textarea class="own-q" id="own-q" rows="3" lang="vi" aria-describedby="own-hint" disabled></textarea>
+      <p class="hint" id="own-hint"></p>
+    </section>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button type="button" class="tab" role="tab" id="tab-run" aria-selected="true" aria-controls="panel-run">Agent run</button>
+      <button type="button" class="tab" role="tab" id="tab-sql" aria-selected="false" aria-controls="panel-sql" tabindex="-1">SQL</button>
+    </div>
+
+    <section class="panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+      <div class="qbar card">
+        <div class="qbar-main">
+          <p class="qbar-kicker" id="q-kicker"></p>
+          <p class="qbar-question" id="q-text"></p>
+          <p class="qbar-meta" id="q-meta"></p>
+        </div>
+        <div class="qbar-actions">
+          <button type="button" class="btn btn-primary" id="run"></button>
+          <span class="kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+        </div>
+      </div>
+      <div class="run-grid">
+        <section class="trace" aria-label="Steps">
+          <ol class="steps" id="steps"></ol>
+          <div class="trace" id="trace-extra"></div>
+        </section>
+        <aside class="answer card" id="answer" aria-labelledby="answer-h"></aside>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-sql" role="tabpanel" aria-labelledby="tab-sql" hidden>
+      <div class="sql-head">
+        <div>
+          <label class="ctl-label" for="sql-editor">SQL</label>
+          <p class="hint">One read-only <span class="mono">SELECT</span> over the published views. It runs through the same <span class="mono">query_kg</span> tool, with no model, on as_of <b class="mono" id="sql-asof"></b>.</p>
+        </div>
+        <div class="sql-toolbar">
+          <button type="button" class="btn" id="load-preset">Load preset SQL</button>
+          <label class="field-inline" for="max-rows">Max rows</label>
+          <input type="number" id="max-rows" value="50" min="1" max="200" inputmode="numeric">
+          <button type="button" class="btn btn-primary" id="run-sql"></button>
+        </div>
+      </div>
+      <textarea class="editor" id="sql-editor" rows="9" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="sql-out" id="sql-out"></div>
+    </section>
+  </main>
+</div>
+
+<p class="sr-only" id="live" role="status" aria-live="polite"></p>
+<script src="app.js"></script>
+</body>
+</html>

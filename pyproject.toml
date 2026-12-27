@@ -39,6 +39,8 @@ langchain = ["langchain>=1.4"]
 milvus = ["pymilvus>=2.6"]
 # REST service (FastAPI) for stacks that are not Python.
 server = ["fastapi>=0.115", "uvicorn>=0.30"]
+# Read-only SQL over the validity views and a local ViLeOn KG for agents (describe_kg, query_kg).
+query = ["duckdb>=2.0"]
 
 [project.scripts]
 vn-legal-validity = "vn_legal_validity.cli:main"
@@ -50,9 +52,10 @@ dev = [
     "pytest-cov>=6",
     "ruff>=0.9",
 ]
-# Tests of the runtime adapters: the server, mcp and milvus extras, FastAPI's TestClient (httpx) and milvus-lite
+# Tests of the runtime adapters: the server, mcp, milvus and query extras, FastAPI's TestClient (httpx) and milvus-lite
 # (the Milvus test skips where milvus-lite does not install).
-runtime-test = ["fastapi>=0.115", "uvicorn>=0.30", "mcp>=2.0", "pymilvus>=2.6", "httpx>=0.27", "milvus-lite>=2.4"]
+runtime-test = ["fastapi>=0.115", "uvicorn>=0.30", "mcp>=2.0", "pymilvus>=2.6", "httpx>=0.27", "milvus-lite>=2.4",
+                "duckdb>=2.0"]
 # Tests of the langchain adapter and the Deep Agents smoke test (no network: fake chat models).
 agent-test = ["langchain>=1.4", "deepagents>=0.7"]
 # The notebooks in notebooks/ and their test (tests/test_notebooks.py, marker `notebooks`); not a default group:

@@ -1,6 +1,6 @@
 # Running vn-legal-validity in production
 
-Version 0.4.0. (Not released yet: the latest release is 0.3.2.) What runs, how to deploy and configure it, how to
+Version 0.5.0. What runs, how to deploy and configure it, how to
 watch it, how to keep its data fresh and how to roll back.
 
 ## 1. What runs
@@ -23,7 +23,7 @@ watch it, how to keep its data fresh and how to roll back.
 
 ## 3. Deploy on Kubernetes / OpenShift
 
-Chart: `deploy/helm/vn-legal-validity` (chart 0.4.0, appVersion 0.4.0). A release sets both to the package's version
+Chart: `deploy/helm/vn-legal-validity` (chart 0.5.0, appVersion 0.5.0). A release sets both to the package's version
 (docs/release.md, step 1).
 
 - Pack source: a PVC, or the init container pulling a pinned pack: `pack.name` and the sha256 of its

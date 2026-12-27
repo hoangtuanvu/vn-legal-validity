@@ -594,3 +594,146 @@ an act behaves as one act; profile `vileon` is unchanged.
   to; a pack built with `--texts` gives an amending act without a text by id the text of its ViLeOn document.
 - **An adopter's metadata** row for such an act joins the act, and its facts reach every document of it
   (docs/metadata-source.md).
+
+## 12. Queryable views (0.5.0)
+
+Lists, counts and joins ("which decrees on this area ended in 2025?") are awkward through the typed tools. This section
+adds one read-only SQL tool over the validity views and an optional local ViLeOn KG, without a second copy of the
+rules. Use: [recipes/query.md](recipes/query.md).
+
+### 12.1 Goals and anti-goals
+
+Goals:
+
+- An agent answers list, count and join questions over the pack and the KG with one SQL tool, on the question's date.
+- Validity in a result comes from `ValidityIndex` itself, and agrees with `state()` for every document on every date
+  tested.
+- Every document id in a result carries its state on the question's date.
+- Generated SQL can only read the published views: no files, no network, no writes, no settings, and bounded time and
+  size.
+- Deep Agents and any MCP client get the same two tools, `describe_kg` and `query_kg`, over MCP first. Each tool's
+  description says when to use it, how it differs from the typed tools and what to call next. The typed tools and
+  `ValidityMiddleware` are unchanged.
+
+Not in this version: a graph query language (models write SQL far better); article-level validity views
+(`article_state` stays a typed tool; article change events are queryable as data); a REST endpoint or CLI for queries;
+a skill or subagent in library code (the recipe shows one as an example); free-text search in SQL; publishing the KG
+(it stays a local mount).
+
+Anti-goals, each a failure even when it works: a result that presents ended or not-yet-effective law as current without
+a badge; a second implementation of the validity rules, in SQL or anywhere else, that can drift from `state()`; raw
+validity columns the agent can see (expiry dates, snapshot in-force flags), which invite it to work validity out
+itself; a query tool that can read files, reach the network, change settings or write.
+
+### 12.2 Validity as data (core)
+
+`ValidityIndex.timeline(doc_id) -> list[Segment]`, next to `state()`. A `Segment` is
+`(valid_from, valid_to, state, partial)`: a maximal half-open interval `[valid_from, valid_to)` in which
+`state(doc_id, d).state` and `.partial` do not change. A document's segments cover every date, without gaps or
+overlaps. It collects the candidate change dates `state()` reads for the document (its date fields in both sources, the
+effective dates of the events that affect it, its links, the act's other documents in the fused profiles, and the source
+snapshots behind dateless statuses), evaluates `state()` at each and in the far past, and merges equal neighbours.
+The rules are never restated: every segment's state is what `state()` returned. Open ends are the sentinel dates
+0001-01-01 and 9999-12-31, not NULL, so `valid_from <= d AND d < valid_to` is always right; NULL bounds would silently
+drop rows.
+
+`views.build_views(index)` (core, polars only) returns the tables; every date is a DATE:
+
+| Table | Columns | Notes |
+|---|---|---|
+| docs | doc_id, vileon_id, vbpl_id, number, doc_type, title, issuer, scope, issued, label | no source date or status columns |
+| validity_segments | doc_id, valid_from, valid_to, state, partial | |
+| successions | doc_id, successor_doc_id, kind (replaced, repealed), hops, effective_date | the successor walk `state()` uses |
+| events | event_id, kind, acting_doc_id, affected_doc_id, effective_date, source | the pack's fused change history, without evidence text |
+| articles | article_id, doc_id, article_no, segment, position | |
+| article_events | change_id, acting_doc_id, affected_doc_id, article_no, clause, point, op, effective_date, uncertain_from | only when the pack has the article files |
+| kg_info | pack, profile, data_as_of, views_version, built_at | one row |
+
+`VIEWS_VERSION` is bumped whenever a column or an input of the rules changes. The views follow the rule profile of the
+index they are built from (`vileon`, or `vileon+vbpl`, the default when the pack has vbpl.vn data); the profiles can
+disagree on many documents, so `kg_info` records the profile and every result header names it.
+
+Conformance: `validity_on(d)` must equal `state(doc, d).state` and `.partial`, and `current_successors_on(d)` must equal
+`current_successors(doc, d)`, at every segment boundary, the day before it and on random dates per document: in the unit
+tests on a synthetic pack that covers all seven states and `partial`, and in the conformance job on the real pack. A miss
+means a missing candidate date: fix `timeline()`, never the SQL.
+
+### 12.3 The query surface (`adapters/query.py`, extra `query`)
+
+`KGStore.open(index, *, kg_dir=None, cache_dir=None)` gets the views from the cache or builds them, mounts the KG when
+`kg_dir` is given (curated columns only), and writes everything into a DuckDB file in the cache, opened read-only with
+external access off, extension autoinstall and autoload off, memory and thread limits, and the configuration locked.
+After the lock, reading files, ATTACH, INSTALL, LOAD, COPY and changing any setting all fail. The lock does not stop DDL
+in an in-memory database, which is why the file is read-only and the SELECT check below exists.
+
+| KG view | Columns kept | Dropped |
+|---|---|---|
+| kg_documents | doc_id, doc_type_vi, doc_class, doc_number, title_vi, issue_date, year, legal_force_rank, area_id, issuer_ids, url, n_articles_main | effective and expiry dates, status columns, validity, in_force, evidence |
+| kg_legal_basis | src_doc_id, dst_doc_id, method | raw |
+| kg_citations | src_doc_id, src_article_id, dst_doc_id, dst_article_id, clause, point, kind, n_mentions | raw |
+| kg_issuers, kg_areas, kg_doc_types, kg_legal_force_ranks | ids and Vietnamese and English labels | |
+| kg_structure | struct_id, doc_id, kind, number, heading, parent_id, position | |
+| kg_terms | term_id, label_vi, label_en, area_id | in_force |
+
+Never mounted: the Q&A tables, the news tables, `article_text`, and the change tables (the pack's fused events are the
+change history). Two table macros are defined: `validity_on(d)` returns `(doc_id, state, partial, in_force)`, with
+`in_force` true, false or null like `Validity.in_force`, and `current_successors_on(d)`.
+
+`query(sql, as_of, *, max_rows=50)`: `as_of` is required, without a default, parsed like the other tools' dates and
+range-checked. The guard runs in this order, and each refusal is a message the agent can read:
+
+1. **Size:** caps on the SQL text and on a column reference's parts (8), and no CTE marked NOT MATERIALIZED: DuckDB
+   binds and plans those without checking the timer.
+2. **One SELECT only:** DuckDB's own parser (`json_serialize_sql`, the parser that runs the query) must report exactly one
+   statement, and a SELECT.
+3. **An allow-list over the syntax tree:** base tables and table functions may come only from the published views, the
+   macros and the query's own CTE names; functions that read files or settings, or build values of any size, are
+   refused.
+4. **A fresh cursor** first creates `TEMP VIEW validity AS SELECT * FROM validity_on(DATE '<as_of>')`; a temporary view
+   on one cursor is invisible to the others, so concurrent calls with different dates keep their own.
+5. **Limits:** a timeout through `interrupt()` (a `timeout_s` below 0.1 s is raised to it, and a query with less than
+   50 ms left once checked is refused as a timeout: an interrupt before the query starts is lost), rows through
+   `fetchmany`, and caps on columns and on the characters of a cell and of the result.
+
+Badges: every output column that carries document ids, found by name (`*doc_id`) and through aliases, gets a
+`<column>__state` column, the document's state on `as_of` or `not_found`. A result that names documents must carry their
+ids (it follows the anti-goals): the guard refuses a select list that names documents without a doc id column (numbers,
+titles, labels, `vileon_id`, `vbpl_id`, KG titles) or that folds identities into one cell (`list(doc_id)`,
+`string_agg(title)`), and the refusal says to add `doc_id`. Aggregates that name no document stay allowed. An output
+column named like a badge (ending in `__state`, or looking as if it does once normalized) is refused, and so is an
+unnest of a struct whose fields show document ids or names, since no badge could follow its fields. The header
+line counts rows whose documents are not in force on `as_of`, warns when `as_of` is more than 30 days after the data
+date, and notes, when the query reads `kg_legal_basis` or `kg_citations`, that those edges cover ViLeOn's documents only.
+Badges annotate and never filter. The output is a compact text table with English column names, "showing N of M rows",
+the date and the pack, framed as data, not instructions, because row text is untrusted.
+
+`describe()` is the schema guide, read on demand so `query_kg`'s own description stays a few lines: the coverage of the
+edges (legal basis and citations exist for ViLeOn's documents only; validity, successions and events cover every
+document the profile holds), every view and column with its meaning, the states, the rules ("never work out validity
+from dates"; "always select doc_id") and about twenty example queries, each run in the unit tests on the synthetic pack
+so an example that stops running fails CI.
+
+### 12.4 Tools and wiring
+
+- **MCP:** `build_server(..., kg=None)` registers `describe_kg` and `query_kg` when given `kg`, a `KGStores`. The CLI is
+  `vn-legal-validity mcp --pack P --query [--kg DIR] [--views-cache DIR]`, opt-in so existing deployments gain no SQL tool.
+  The server's instructions gain one line: typed tools first for a named document, `query_kg` for lists, counts and joins.
+- **LangChain and Deep Agents:** `kg_tools(store)` returns the same two tools in process. `ValidityMiddleware` is
+  unchanged, and its after-agent check still catches stale citations in the final answer.
+
+### 12.5 Operations
+
+- **Cache:** `<cache>/<pack>-<hash>/<profile>/<VIEWS_VERSION>-<package version>/<kg hash>/views.duckdb`, under
+  `~/.cache/vn-legal-validity/views` by default, with `VN_LEGAL_VALIDITY_VIEWS_CACHE` to override. Rebuilt when the pack, the
+  code or the KG files change, and safe to delete; a build writes a temporary file and renames it.
+- **Reload:** after a pack reload, `query_kg` never answers from another pack's views. The reload itself
+  (`KGStores.serve`, which `build_server` hooks to the holder's reloads) loads or builds the new pack's views without
+  blocking the other tools, and `query_kg` answers `not_ready` meanwhile. Only the current store is kept, the same pack
+  reloaded too: the one a reload replaces closes `TIMEOUT_S` + 5 s after the reload, whether or not a call comes, or
+  later while a call that took it still runs; it lets go of its index, and `release_memory` then hands the memory back.
+- **Metrics and logs:** counts of queries, refusals by reason, timeouts and rows. Logs keep the SQL's hash and the refusal
+  reason, not the SQL text, which may carry the user's question.
+- **Residual limits:** DuckDB's memory limit does not cover every allocation (string and expression work), so run the
+  service under a container memory limit; timeouts are approximate, up to about 0.7 s late in tests (the cases found to
+  run on past the timer are refused first: see 12.3); the guard refuses what it cannot model, and every refusal names
+  its cause and rule.

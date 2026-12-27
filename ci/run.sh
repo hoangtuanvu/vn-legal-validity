@@ -44,9 +44,12 @@ case "$target" in
     # orjson <= 3.13.0 (PYSEC-2026-4403..4406, published 2026-12-08..10): no fixed release yet. orjson comes only through
     # the optional langchain extra (langgraph-sdk, langsmith); this package never calls it. Skipped on the owner's
     # decision (2026-12-12); drop these four when orjson ships a fix and the lock takes it (CHANGELOG 0.4.0, Security).
+    # pillow <= 13.0.0 (CVE-2026-137940, published 2026-12-22): no fixed release yet. Pillow comes only through the
+    # notebooks group (matplotlib, for notebook 03's charts); this package never imports it. Skipped on the owner's
+    # decision (2026-12-27); drop it when Pillow ships a fix and the lock takes it (CHANGELOG 0.5.0, Security).
     uvx --from 'pip-audit>=2.7' pip-audit --requirement artifacts/requirements.txt --disable-pip --progress-spinner off \
       --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 --ignore-vuln PYSEC-2026-4405 \
-      --ignore-vuln PYSEC-2026-4406
+      --ignore-vuln PYSEC-2026-4406 --ignore-vuln CVE-2026-137940
     ;;
   helm)
     helm lint deploy/helm/vn-legal-validity

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 
 from vn_legal_validity.commands._index import PACK_ENV, add_pack_arguments, fail, load_or_report
 from vn_legal_validity.service import add_service_arguments
@@ -23,6 +24,11 @@ def add_arguments(parser: argparse.ArgumentParser, name: str) -> None:
     parser.add_argument("--stateless", action="store_true", help="stateless HTTP sessions (behind a load balancer)")
     parser.add_argument("--allowed-host", action="append", default=[], metavar="HOST[:PORT]",
                         help="turn on DNS-rebinding protection and allow this Host header (repeatable)")
+    parser.add_argument("--query", action="store_true", help="add the describe_kg and query_kg tools (extra: query)")
+    parser.add_argument("--kg", default=None, metavar="DIR", help="with --query: the ViLeOn KG Parquet folder")
+    parser.add_argument("--views-cache", default=None, metavar="DIR",
+                        help="with --query: where the query views are kept (default: $VN_LEGAL_VALIDITY_VIEWS_CACHE, "
+                             "else ~/.cache/vn-legal-validity/views)")
     add_service_arguments(parser)
 
 
@@ -44,6 +50,19 @@ def run(args: argparse.Namespace, name: str) -> int:
         warn_if_open,
     )
 
+    if (args.kg or args.views_cache) and not args.query:
+        return fail(name, "--kg and --views-cache need --query")
+    kg = None
+    if args.query:
+        try:
+            from vn_legal_validity.adapters.query import KGStores, cache_root
+        except ImportError:
+            return fail(name, "install the extra: pip install 'vn-legal-validity[query]'")
+        try:
+            kg = KGStores(kg_dir=Path(args.kg) if args.kg else None,
+                          cache_dir=Path(args.views_cache) if args.views_cache else cache_root())
+        except FileNotFoundError as e:
+            return fail(name, str(e))
     auth = None
     if args.http:
         try:
@@ -59,9 +78,14 @@ def run(args: argparse.Namespace, name: str) -> int:
         return fail(name, f"the pack failed verification: {e}")
     metrics = Metrics("mcp")
     try:
-        server = build_server(holder, metrics=metrics)
+        server = build_server(holder, metrics=metrics, kg=kg)
     except RuntimeError as e:
         return fail(name, str(e))
+    if kg is not None:
+        try:
+            kg.get(holder.current, wait=True)       # built before the first call, so it works
+        except Exception as e:
+            return fail(name, f"the query views could not be built ({type(e).__name__}): {e}")
     install_reload_signal(holder)
     try:
         start_updates(holder, args)

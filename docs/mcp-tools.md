@@ -30,6 +30,16 @@ says why. Over HTTP every call needs `Authorization: Bearer <token>` when the se
 | `annotate_results` | `results`, `date`?, `policy`? | one line per search result with a validity badge, after `policy`: `annotate_only` (keep the order), `demote` (ended, suspended and not-issued last), `filter` (drop them); a result that names a provision gets that provision's line in its badge (fused profiles with the article files; the policy stays the document's) |
 | `check_citations` | `answer`, `date`? | each citation in the answer with its verdict and the successor to cite instead, then a repair instruction when one is stale |
 | `pack_info` | – | the pack as JSON: name, profile, sources and licences, data date, counts |
+| `describe_kg` | – | opt-in (`--query`): the guide to the SQL views: tables, columns, states, coverage and example queries |
+| `query_kg` | `sql`, `as_of`, `max_rows`? | opt-in (`--query`): the result of one read-only SELECT on the date `as_of` (required), as a text table; each doc id column is followed by its `__state` on that date |
+
+### Query tools (opt-in)
+
+`describe_kg` and `query_kg` are served only with `--query` (extra `query`, optionally `--kg DIR` for a local ViLeOn KG
+copy), so an existing deployment gains no SQL tool unless you ask. Use the typed tools for a named document and
+`query_kg` for lists, counts and joins; call `describe_kg` once before the first query. `as_of` has no default. A query
+is one SELECT over the published views; anything else is refused with a message naming the rule. Views, limits, refusals
+and the security model: [recipes/query.md](recipes/query.md).
 
 The server reports the package's version in `serverInfo.version`.
 

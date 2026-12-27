@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 
+from tests.timing import limit
 from vn_legal_validity import article_events
 from vn_legal_validity.amendments import REASONS, TargetParse, logical_lines, parse_document
 
@@ -210,7 +211,7 @@ def test_long_blanked_text_after_a_document_word_stays_linear() -> None:
     text = AMEND + line + "Điều 2. Hiệu lực thi hành\n" + line
     start = time.perf_counter()
     parse_document(text)
-    assert time.perf_counter() - start < 2
+    assert time.perf_counter() - start < limit(2)
 
 
 def test_the_expiry_date_of_a_paper_is_no_expiry_of_the_units_it_cites() -> None:

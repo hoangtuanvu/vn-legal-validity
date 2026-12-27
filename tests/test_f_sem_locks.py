@@ -11,6 +11,7 @@ import unicodedata
 import pytest
 
 from tests.synth_articles import ON, world_index
+from tests.timing import limit
 from vn_legal_validity.cli import main
 from vn_legal_validity.index import ValidityIndex
 from vn_legal_validity.types import CitationCheck
@@ -330,7 +331,7 @@ def test_long_and_pathological_answers_stay_fast(fused_pack) -> None:
         t0 = time.perf_counter()
         rep = idx.check_answer(text, ON)
         idx.repair_prompt(rep)
-        assert time.perf_counter() - t0 < 2.0, name           # measured 0.01-0.2 s on a laptop
+        assert time.perf_counter() - t0 < limit(2.0), name    # measured 0.01-0.2 s on a laptop
 
 
 def test_stdin_and_a_file_give_the_same_report(fused_pack, tmp_path, monkeypatch, capsys) -> None:

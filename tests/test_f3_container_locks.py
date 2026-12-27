@@ -30,9 +30,9 @@ from vn_legal_validity.pack import build_pack, read_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = vn_legal_validity.__name__
-# the packages of the four extras (and what they pull in) that a core command must never import
+# the packages of the five extras (and what they pull in) that a core command must never import
 EXTRA_MODULES = ("fastapi", "uvicorn", "starlette", "mcp", "langchain", "langchain_core", "langgraph", "pymilvus",
-                 "grpc", "pandas", "pydantic", "httpx")
+                 "grpc", "pandas", "pydantic", "httpx", "duckdb")
 
 
 def _run(code: str, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:

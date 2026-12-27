@@ -180,6 +180,20 @@ def test_a_successful_reload_gives_memory_back(monkeypatch: pytest.MonkeyPatch) 
     assert calls == [1]                                   # a failed reload frees nothing: the old index stays
 
 
+def test_a_reload_runs_its_hooks_with_the_new_index() -> None:
+    """Each hook gets the index a reload swapped in (the query views follow it: adapters/mcp.py). A failed reload runs
+    none, and a hook that raises never fails the reload or the hooks after it."""
+    holder = IndexHolder(NamedFake("fake-0"), loader=lambda ref: NamedFake(f"fake-{ref}"), pack_ref="0")
+    seen: list[str] = []
+    holder.on_reload += [lambda index: seen.append(index.name), lambda index: 1 / 0,
+                         lambda index: seen.append(f"then {index.name}")]
+    assert holder.reload("1")["ok"] and holder.current.name == "fake-1"
+    assert seen == ["fake-1", "then fake-1"]
+    broken = IndexHolder(NamedFake("fake-0"), loader=lambda ref: (_ for _ in ()).throw(RuntimeError("bad pack")))
+    broken.on_reload.append(lambda index: seen.append(index.name))
+    assert not broken.reload()["ok"] and seen == ["fake-1", "then fake-1"]
+
+
 def test_release_memory_never_fails() -> None:
     from vn_legal_validity.service import release_memory
 

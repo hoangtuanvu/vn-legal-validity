@@ -40,7 +40,8 @@ from vn_legal_validity.pack import (
     verify,
 )
 
-EXTRAS = {"mcp": ("mcp",), "server": ("fastapi", "uvicorn"), "milvus": ("pymilvus",), "langchain": ("langchain",)}
+EXTRAS = {"mcp": ("mcp",), "server": ("fastapi", "uvicorn"), "milvus": ("pymilvus",), "langchain": ("langchain",),
+          "query": ("duckdb",)}
 STALE_DAYS = 30
 MEMORY_WARN_MIB = 1024
 TESTED_PYTHON = ((3, 11), (3, 13))      # the CI matrix

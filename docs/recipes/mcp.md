@@ -1,6 +1,6 @@
 # Recipe: the validity layer as MCP tools
 
-`vn-legal-validity mcp` serves seven tools over stdio or streamable HTTP (extra `mcp`). Outputs are Vietnamese text
+`vn-legal-validity mcp` serves seven tools (nine with `--query`, see [query.md](query.md)) over stdio or streamable HTTP (extra `mcp`). Outputs are Vietnamese text
 for the agent; every tool takes an optional `date` (YYYY-MM-DD, D/M/YYYY or DD-MM-YYYY, default today in Vietnam),
 because validity is relative to the date of the question or of the facts, not to "now".
 
@@ -45,7 +45,7 @@ vn-legal-validity mcp --pack /path/to/pack --http --host 0.0.0.0 --port 8765 --s
 ## A customer's MCP knowledge hub
 
 Register the HTTP endpoint (`http://vn-legal-validity.<namespace>.svc:8765/mcp`, streamable HTTP) as one more server
-in the hub, with the header `Authorization: Bearer <token>` when the service has tokens. Agents then see the seven tools with their Vietnamese descriptions. Two rules to put in the agent's
+in the hub, with the header `Authorization: Bearer <token>` when the service has tokens. Agents then see the seven tools (nine with `--query`, [query.md](query.md)) with their Vietnamese descriptions. Two rules to put in the agent's
 instructions:
 
 - Xác định ngày của sự việc hoặc câu hỏi và truyền vào `date`; câu hỏi về một sự việc năm 2020 phải áp luật có hiệu
