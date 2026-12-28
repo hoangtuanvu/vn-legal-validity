@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
@@ -135,3 +136,10 @@ def test_the_runbook_names_the_package_and_chart_versions() -> None:
     assert m and (m.group(1), m.group(2)) == (chart_version, app_version), (m and m.groups(), chart_version)
     v = re.search(r"^Version (\S+?)\.\s", runbook, re.M)
     assert v and v.group(1) == __version__, v and v.group(1)
+
+
+def test_the_readme_and_the_openapi_document_name_the_package_version() -> None:
+    # set by hand at a release like the runbook's line, and nothing else checked them (0.5.0 shipped with both on 0.4.0)
+    s = re.search(r"^Status: (\S+?)[.,]\s", _doc("README.md"), re.M)
+    assert s and s.group(1) == __version__, s and s.group(1)
+    assert json.loads(_doc("docs/openapi.json"))["info"]["version"] == __version__, "serve --print-openapi > docs/openapi.json"

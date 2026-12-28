@@ -12,6 +12,7 @@ import pytest
 pytest.importorskip("duckdb")
 
 from tests.synth_kg import write_kg  # noqa: E402
+from tests.timing import limit  # noqa: E402
 from vn_legal_validity.adapters import query  # noqa: E402
 from vn_legal_validity.adapters.query import MAX_ROWS, MAX_SQL_CHARS, KGStore, QueryRefused  # noqa: E402
 
@@ -541,7 +542,7 @@ def test_runaway_query_times_out(store_f) -> None:
     with pytest.raises(QueryRefused) as e:
         store_f.query("SELECT sum(hash(a.doc_id || b.doc_id || c.doc_id || d.doc_id)) FROM docs a, docs b, docs c, docs d",
                       ON, timeout_s=0.5)
-    assert e.value.rule == "timeout" and time.monotonic() - t0 < 3
+    assert e.value.rule == "timeout" and time.monotonic() - t0 < limit(3)
     assert store_f.query("SELECT count(*) AS n FROM docs", ON).total == 1          # the store still answers
 
 
@@ -596,8 +597,8 @@ def test_the_guard_s_own_work_is_bounded(store_f, step) -> None:
     """The walk's token sets would double at each level; it stops (rule size) well within the timeout."""
     t0 = time.monotonic()
     with pytest.raises(QueryRefused) as e:
-        store_f.query(_chain(20, step), ON, timeout_s=1)
-    assert e.value.rule == "size" and time.monotonic() - t0 < 1, str(e.value)
+        store_f.query(_chain(20, step), ON, timeout_s=limit(1))
+    assert e.value.rule == "size" and time.monotonic() - t0 < limit(1), str(e.value)
 
 
 def _registers(width: int, depth: int) -> str:
@@ -618,7 +619,7 @@ def test_the_guard_keeps_the_query_s_deadline(store_f, monkeypatch) -> None:
     t0 = time.monotonic()
     with pytest.raises(QueryRefused) as e:
         store_f.query(f"SELECT * FROM {_registers(16, 4)} s", ON, timeout_s=0.3)
-    assert e.value.rule == "timeout" and "to check" in str(e.value) and time.monotonic() - t0 < 1.5, str(e.value)
+    assert e.value.rule == "timeout" and "to check" in str(e.value) and time.monotonic() - t0 < limit(1.5), str(e.value)
 
 
 def test_a_timeout_below_the_minimum_is_raised_to_it(store_f) -> None:
@@ -663,8 +664,8 @@ def test_every_set_the_guard_builds_counts(store_f) -> None:
     for levels in (10, 13):
         t0 = time.monotonic()
         with pytest.raises(QueryRefused) as e:
-            store_f.query(_fanout(levels, 600), ON, timeout_s=1)
-        assert e.value.rule == "size" and time.monotonic() - t0 < 1, (levels, str(e.value))
+            store_f.query(_fanout(levels, 600), ON, timeout_s=limit(1))
+        assert e.value.rule == "size" and time.monotonic() - t0 < limit(1), (levels, str(e.value))
 
 
 def test_the_deadline_is_checked_at_each_reference(store_f, monkeypatch) -> None:
@@ -673,7 +674,7 @@ def test_the_deadline_is_checked_at_each_reference(store_f, monkeypatch) -> None
     t0 = time.monotonic()
     with pytest.raises(QueryRefused) as e:
         store_f.query(_fanout(13, 600), ON, timeout_s=0.3)
-    assert e.value.rule == "timeout" and "to check" in str(e.value) and time.monotonic() - t0 < 1.5, str(e.value)
+    assert e.value.rule == "timeout" and "to check" in str(e.value) and time.monotonic() - t0 < limit(1.5), str(e.value)
 
 
 def _long_reference(levels: int, parts: int) -> str:
@@ -692,8 +693,8 @@ def test_a_long_column_reference_is_refused_before_duckdb_binds_it(store_f) -> N
     assert len(sql) <= MAX_SQL_CHARS
     t0 = time.monotonic()
     with pytest.raises(QueryRefused) as e:
-        store_f.query(sql, ON, timeout_s=1)
-    assert e.value.rule == "size" and time.monotonic() - t0 < 1, str(e.value)
+        store_f.query(sql, ON, timeout_s=limit(1))
+    assert e.value.rule == "size" and time.monotonic() - t0 < limit(1), str(e.value)
     with pytest.raises(QueryRefused) as e:
         store_f.query(_long_reference(0, 9), ON)
     assert e.value.rule == "size" and "9 parts" in str(e.value), str(e.value)
@@ -719,11 +720,11 @@ def test_not_materialized_ctes_are_refused(store_f) -> None:
     t0 = time.monotonic()
     for sql in [_not_materialized(16), *nested]:
         with pytest.raises(QueryRefused) as e:
-            store_f.query(sql, ON, timeout_s=1)
+            store_f.query(sql, ON, timeout_s=limit(1))
         assert e.value.rule == "size" and "NOT MATERIALIZED" in str(e.value), sql
-    assert time.monotonic() - t0 < 1
+    assert time.monotonic() - t0 < limit(1)
     for hint in ("MATERIALIZED ", ""):
-        assert store_f.query(_not_materialized(20).replace("NOT MATERIALIZED ", hint), ON, timeout_s=1).rows == [(1,)]
+        assert store_f.query(_not_materialized(20).replace("NOT MATERIALIZED ", hint), ON, timeout_s=limit(1)).rows == [(1,)]
 
 
 def test_each_refusal_names_its_cause(store_f) -> None:

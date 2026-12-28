@@ -26,6 +26,7 @@ duckdb = pytest.importorskip("duckdb")
 from tests.synth_articles import write_article_pack  # noqa: E402
 from tests.synth_kg import BAD_DATE_ID, DANGLING, LONG_TITLE_ID, PIPE_TITLE_ID, write_kg  # noqa: E402
 from tests.test_article_validity import EV_C, OK_C, ch  # noqa: E402
+from tests.timing import limit  # noqa: E402
 from vn_legal_validity import __version__  # noqa: E402
 from vn_legal_validity.adapters import query  # noqa: E402
 from vn_legal_validity.adapters.query import (  # noqa: E402
@@ -393,7 +394,7 @@ def test_a_query_that_would_spill_fails_and_writes_nothing(store_f) -> None:
     t0 = time.monotonic()
     with pytest.raises(QueryRefused) as e:
         store_f.query(sql, ON, timeout_s=30)
-    assert e.value.rule == "error" and "memory" in str(e.value).lower() and time.monotonic() - t0 < 10
+    assert e.value.rule == "error" and "memory" in str(e.value).lower() and time.monotonic() - t0 < limit(10)
     assert not Path(f"{store_f.path}.tmp").exists() and not any(p.name.endswith(".tmp") for p in
                                                                    store_f.path.parent.iterdir())
 

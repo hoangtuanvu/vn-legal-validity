@@ -197,5 +197,5 @@ seconds after `uv sync --group notebooks`; CI runs them all against a synthetic 
   `pack diff` reviews a rebuilt pack before rollout; `audit-pack` measures accuracy with a human reviewer.
 - REST and MCP over HTTP take bearer tokens; probes and `/metrics` stay open (docs/recipes/rest.md).
 
-Status: 0.4.0. Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
+Status: 0.5.0. Design: [docs/design.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/docs/design.md). Data notices: [NOTICE.md](https://github.com/hoangtuanvu/vn-legal-validity/blob/main/NOTICE.md).
 Nothing here is legal advice.
